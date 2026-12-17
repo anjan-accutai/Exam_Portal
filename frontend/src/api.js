@@ -75,6 +75,10 @@ export const adminApi = {
   getDashboard: () => requestJson("/api/admin/dashboard", { method: "GET" }),
   getAttemptDetail: (attemptId) =>
     requestJson(`/api/admin/attempts/${attemptId}`, { method: "GET" }),
+  getStudentHistory: (studentId) =>
+    requestJson(`/api/admin/students/${encodeURIComponent(studentId)}/history`, {
+      method: "GET",
+    }),
   resetAttempt: (attemptId) =>
     requestJson(`/api/admin/attempts/${attemptId}/reset`, { method: "POST" }),
   getStudents: () => requestJson("/api/admin/students", { method: "GET" }),

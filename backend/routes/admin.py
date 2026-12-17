@@ -20,6 +20,7 @@ from services.exam_service import (
     REASON_LABELS,
     build_result_summary,
     build_result_summary_by_attempt_id,
+    build_student_exam_history,
     format_duration,
     format_local_dt,
     get_exam_config_for_class,
@@ -33,7 +34,7 @@ from services.excel_service import (
     generate_question_template_xlsx,
     parse_questions_excel,
 )
-from services.pdf_service import generate_result_pdf
+from services.pdf_service import generate_exam_paper_pdf, generate_result_pdf
 
 router = APIRouter(prefix="/api/admin")
 
@@ -152,7 +153,10 @@ def api_admin_dashboard(request: Request, db: sqlite3.Connection = Depends(get_d
             a.id AS attempt_id,
             a.student_id,
             s.name,
+            s.email,
+            s.phone,
             s.class_name,
+            s.board,
             s.is_active AS student_is_active,
             a.exam_name,
             a.attempt_number,
@@ -207,7 +211,10 @@ def api_admin_dashboard(request: Request, db: sqlite3.Connection = Depends(get_d
                 "exam_name": exam_name,
                 "student_id": sid,
                 "name": a["name"],
+                "email": a["email"],
+                "phone": a["phone"],
                 "class_name": a["class_name"],
+                "board": a["board"],
                 "student_is_active": bool(a["student_is_active"]),
                 "status": status,
                 "score_display": (
@@ -308,7 +315,7 @@ def api_admin_dashboard(request: Request, db: sqlite3.Connection = Depends(get_d
 
     violations = db.execute(
         """
-        SELECT v.id, v.attempt_id, a.exam_name, v.student_id, s.name, s.class_name,
+        SELECT v.id, v.attempt_id, a.exam_name, v.student_id, s.name, s.phone, s.class_name,
                v.event_type, v.violated_at
         FROM tab_violations v
         JOIN students s ON s.student_id = v.student_id
@@ -325,6 +332,7 @@ def api_admin_dashboard(request: Request, db: sqlite3.Connection = Depends(get_d
             "exam_name": v["exam_name"] or Config.EXAM_TITLE,
             "student_id": v["student_id"],
             "name": v["name"],
+            "phone": v["phone"],
             "class_name": v["class_name"],
             "event_type": v["event_type"],
             "violated_at": format_local_dt(v["violated_at"]),
@@ -509,6 +517,47 @@ def api_admin_download_attempt_pdf(
             )
         },
     )
+
+
+@router.get("/attempts/{attempt_id}/paper.pdf")
+def api_admin_download_attempt_paper_pdf(
+    attempt_id: int,
+    request: Request,
+    db: sqlite3.Connection = Depends(get_db),
+):
+    if not _require_admin(request):
+        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    summary = build_result_summary_by_attempt_id(db, attempt_id, include_paper=True)
+    if summary is None:
+        return JSONResponse(
+            {"detail": "Exam paper PDF not available for this attempt."}, status_code=404
+        )
+    pdf_bytes = generate_exam_paper_pdf(summary)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="exam_paper_{summary["student_id"]}_attempt{summary["attempt_number"]}.pdf"'
+            )
+        },
+    )
+
+
+@router.get("/students/{student_id}/history")
+def api_admin_student_history(
+    student_id: str,
+    request: Request,
+    db: sqlite3.Connection = Depends(get_db),
+):
+    if not _require_admin(request):
+        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    history = build_student_exam_history(db, student_id)
+    if history is None:
+        return JSONResponse(
+            {"detail": f"Student {student_id.strip().upper()} not found."}, status_code=404
+        )
+    return history
 
 
 @router.get("/result/{student_id}/pdf")

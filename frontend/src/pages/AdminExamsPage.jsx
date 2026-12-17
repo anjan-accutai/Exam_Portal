@@ -3,6 +3,101 @@ import Layout from "../components/Layout";
 import AdminNav from "../components/AdminNav";
 import { adminApi } from "../api";
 import { extractSortedClasses } from "../utils/classSort";
+import { matchesNameOrId } from "../utils/studentSearch";
+
+function StudentExamTable({ students, busyId, emptyMessage, onToggle }) {
+  return (
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style={{ width: "54px" }}>Exam</th>
+            <th>Student ID</th>
+            <th>Name</th>
+            <th>Class</th>
+            <th>Board</th>
+            <th>Phone</th>
+            <th>Email</th>
+            <th>DOB</th>
+            <th>Exam Setting</th>
+            <th>Past Exams</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {students.length === 0 ? (
+            <tr>
+              <td colSpan={11} className="muted">
+                {emptyMessage}
+              </td>
+            </tr>
+          ) : (
+            students.map((s) => (
+              <tr key={s.student_id}>
+                <td>
+                  <input
+                    type="checkbox"
+                    aria-label={`Give exam to ${s.name}`}
+                    checked={Boolean(s.exam_enabled)}
+                    disabled={!s.is_active || busyId === s.student_id}
+                    onChange={() => onToggle(s)}
+                  />
+                </td>
+                <td>
+                  <code>{s.student_id}</code>
+                </td>
+                <td>
+                  <strong>{s.name}</strong>
+                </td>
+                <td>{s.class_name || "-"}</td>
+                <td>{s.board || "-"}</td>
+                <td>{s.phone || "-"}</td>
+                <td>{s.email || "-"}</td>
+                <td>{s.dob || "-"}</td>
+                <td>
+                  {!s.is_active ? (
+                    <span className="badge badge-danger">Left Institute</span>
+                  ) : s.exam_enabled ? (
+                    <span className="badge badge-success">Has Exam</span>
+                  ) : (
+                    <span className="badge badge-neutral">No Exam</span>
+                  )}
+                </td>
+                <td>
+                  {s.attempt_status === "in_progress" ? (
+                    <span className="badge badge-warning">In Progress</span>
+                  ) : s.completed_count > 0 ? (
+                    <span className="badge badge-success">
+                      {s.completed_count} Completed
+                    </span>
+                  ) : (
+                    <span className="badge badge-neutral">0 Completed</span>
+                  )}
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${
+                      s.exam_enabled ? "btn-outline" : "btn-primary"
+                    }`}
+                    disabled={!s.is_active || busyId === s.student_id}
+                    onClick={() => onToggle(s)}
+                  >
+                    {!s.is_active
+                      ? "Left Institute"
+                      : s.exam_enabled
+                      ? "Set No Exam"
+                      : "Assign Exam"}
+                  </button>
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) {
   const [students, setStudents] = useState([]);
@@ -15,6 +110,7 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
   const [configSaveStatus, setConfigSaveStatus] = useState("");
 
   const [search, setSearch] = useState("");
+  const [showClassList, setShowClassList] = useState(false);
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
   const [busyId, setBusyId] = useState("");
@@ -200,35 +296,52 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
     scheduleSave(val, questionCount);
   }
 
-  const filteredStudents = useMemo(() => {
+  const classStudents = useMemo(() => {
     if (!selectedConfigClass) return [];
-    const q = search.trim().toLowerCase();
-    return students.filter((s) => {
-      const classOk = (s.class_name || "").trim() === selectedConfigClass;
-      const searchOk =
-        !q ||
-        s.student_id.toLowerCase().includes(q) ||
-        s.name.toLowerCase().includes(q);
-      return classOk && searchOk;
-    });
-  }, [students, selectedConfigClass, search]);
+    return students
+      .filter((s) => (s.class_name || "").trim() === selectedConfigClass)
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  }, [students, selectedConfigClass]);
+
+  const searchResults = useMemo(() => {
+    const q = search.trim();
+    if (!q) return [];
+    return students
+      .filter((s) => matchesNameOrId(s, q))
+      .sort((a, b) => {
+        const clsCmp = (a.class_name || "").localeCompare(b.class_name || "", undefined, {
+          numeric: true,
+          sensitivity: "base",
+        });
+        if (clsCmp !== 0) return clsCmp;
+        const nameCmp = (a.name || "").localeCompare(b.name || "", undefined, {
+          sensitivity: "base",
+        });
+        if (nameCmp !== 0) return nameCmp;
+        return (a.student_id || "").localeCompare(b.student_id || "", undefined, {
+          numeric: true,
+        });
+      });
+  }, [students, search]);
+
+  const hasSearch = Boolean(search.trim());
 
   const stats = useMemo(() => {
     let hasExam = 0;
     let noExam = 0;
     let submitted = 0;
-    for (const s of filteredStudents) {
+    for (const s of classStudents) {
       if (s.exam_enabled) hasExam += 1;
       else noExam += 1;
       if (s.attempt_status === "submitted") submitted += 1;
     }
     return {
-      total: filteredStudents.length,
+      total: classStudents.length,
       hasExam,
       noExam,
       submitted,
     };
-  }, [filteredStudents]);
+  }, [classStudents]);
 
   async function handleToggle(student) {
     const nextValue = !student.exam_enabled;
@@ -257,7 +370,10 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
   }
 
   async function handleBulk(examEnabled) {
-    const ids = filteredStudents.map((s) => s.student_id);
+    const targetStudents = examEnabled
+      ? classStudents.filter((s) => s.is_active)
+      : classStudents;
+    const ids = targetStudents.map((s) => s.student_id);
     if (ids.length === 0) return;
     setBusyId("BULK");
     setError("");
@@ -321,6 +437,52 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
             {msg}
           </div>
         )}
+
+        <div
+          style={{
+            marginTop: "1rem",
+            padding: "0.9rem",
+            borderRadius: "8px",
+            border: "1px solid var(--border)",
+            background: "var(--surface-alt)",
+          }}
+        >
+          <label htmlFor="cfg_student_search">
+            Assign Exam to Specific Student (Search by Name or Student ID)
+          </label>
+          <div className="actions-row" style={{ gap: "0.5rem" }}>
+            <input
+              type="text"
+              id="cfg_student_search"
+              placeholder="Search by first name, second/last name, or Student ID..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              style={{ maxWidth: "460px" }}
+            />
+            {hasSearch && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => setSearch("")}
+              >
+                Clear Search
+              </button>
+            )}
+          </div>
+          {hasSearch && (
+            <div style={{ marginTop: "0.85rem" }}>
+              <div className="muted" style={{ fontSize: "0.88rem", marginBottom: "0.5rem" }}>
+                Matching Students ({searchResults.length}) — ordered by Class
+              </div>
+              <StudentExamTable
+                students={searchResults}
+                busyId={busyId}
+                emptyMessage={`No students found matching "${search.trim()}".`}
+                onToggle={handleToggle}
+              />
+            </div>
+          )}
+        </div>
 
         <div style={{ marginTop: "1rem" }}>
           <div className="grid-2">
@@ -504,18 +666,18 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
         >
           <div>
             <h2>
-              Select Students for {selectedConfigClass || "Selected Class"}
+              Class Assignment — {selectedConfigClass || "Selected Class"}
             </h2>
             <p className="muted" style={{ marginBottom: 0 }}>
-              Showing only students in <strong>{selectedConfigClass || "this class"}</strong>.
-              Select which students will give the exam.
+              Bulk assign or clear exams for all active students in{" "}
+              <strong>{selectedConfigClass || "this class"}</strong>.
             </p>
           </div>
           <div className="actions-row">
             <button
               type="button"
               className="btn btn-success btn-sm"
-              disabled={busyId === "BULK" || filteredStudents.length === 0}
+              disabled={busyId === "BULK" || classStudents.length === 0}
               onClick={() => handleBulk(true)}
             >
               Assign Exam to All ({selectedConfigClass})
@@ -523,15 +685,24 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
             <button
               type="button"
               className="btn btn-outline btn-sm"
-              disabled={busyId === "BULK" || filteredStudents.length === 0}
+              disabled={busyId === "BULK" || classStudents.length === 0}
               onClick={() => handleBulk(false)}
             >
               Set No Exam for All ({selectedConfigClass})
             </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => setShowClassList((prev) => !prev)}
+            >
+              {showClassList
+                ? `Hide Class List`
+                : `Show Class List (${classStudents.length})`}
+            </button>
           </div>
         </div>
 
-        <div className="summary-grid" style={{ marginTop: "1rem", marginBottom: "1rem" }}>
+        <div className="summary-grid" style={{ marginTop: "1rem", marginBottom: showClassList ? "1rem" : 0 }}>
           <div className="stat-box">
             <div className="stat-label">Students in {selectedConfigClass || "Class"}</div>
             <div className="stat-value">{stats.total}</div>
@@ -550,109 +721,14 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
           </div>
         </div>
 
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "0.75rem",
-            flexWrap: "wrap",
-            marginBottom: "0.85rem",
-          }}
-        >
-          <strong className="muted">
-            {selectedConfigClass || "Class"} Students ({filteredStudents.length})
-          </strong>
-          <div className="actions-row" style={{ gap: "0.5rem" }}>
-            <input
-              type="text"
-              placeholder="Search ID or name..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              style={{ width: "220px" }}
-            />
-          </div>
-        </div>
-
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th style={{ width: "64px" }}>Exam</th>
-                <th>Student ID</th>
-                <th>Name</th>
-                <th>Class</th>
-                <th>Exam Setting</th>
-                <th>Past Exams / Status</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredStudents.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="muted">
-                    No students found in {selectedConfigClass || "the selected class"}.
-                  </td>
-                </tr>
-              ) : (
-                filteredStudents.map((s) => (
-                  <tr key={s.student_id}>
-                    <td>
-                      <input
-                        type="checkbox"
-                        aria-label={`Give exam to ${s.name}`}
-                        checked={Boolean(s.exam_enabled)}
-                        disabled={!s.is_active || busyId === s.student_id}
-                        onChange={() => handleToggle(s)}
-                      />
-                    </td>
-                    <td>
-                      <code>{s.student_id}</code>
-                    </td>
-                    <td>{s.name}</td>
-                    <td>{s.class_name || "-"}</td>
-                    <td>
-                      {!s.is_active ? (
-                        <span className="badge badge-danger">Left Institute</span>
-                      ) : s.exam_enabled ? (
-                        <span className="badge badge-success">Has Exam</span>
-                      ) : (
-                        <span className="badge badge-neutral">No Exam</span>
-                      )}
-                    </td>
-                    <td>
-                      {s.attempt_status === "in_progress" ? (
-                        <span className="badge badge-warning">In Progress</span>
-                      ) : s.completed_count > 0 ? (
-                        <span className="badge badge-success">
-                          {s.completed_count} Completed
-                        </span>
-                      ) : (
-                        <span className="badge badge-neutral">0 Completed</span>
-                      )}
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${
-                          s.exam_enabled ? "btn-outline" : "btn-primary"
-                        }`}
-                        disabled={!s.is_active || busyId === s.student_id}
-                        onClick={() => handleToggle(s)}
-                      >
-                        {!s.is_active
-                          ? "Left Institute"
-                          : s.exam_enabled
-                          ? "Set No Exam"
-                          : "Assign Exam"}
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        {showClassList && (
+          <StudentExamTable
+            students={classStudents}
+            busyId={busyId}
+            emptyMessage={`No students found in ${selectedConfigClass || "the selected class"}.`}
+            onToggle={handleToggle}
+          />
+        )}
       </div>
     </Layout>
   );

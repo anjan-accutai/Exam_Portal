@@ -574,7 +574,10 @@ def _option_text_for(ans_row: sqlite3.Row, option_letter: Optional[str]) -> str:
 
 
 def _build_summary_from_rows(
-    db: sqlite3.Connection, student: sqlite3.Row, attempt: sqlite3.Row
+    db: sqlite3.Connection,
+    student: sqlite3.Row,
+    attempt: sqlite3.Row,
+    include_paper: bool = False,
 ) -> Dict[str, Any]:
     answers = get_attempt_questions(db, attempt["id"])
     start_dt = parse_iso(attempt["start_time"])
@@ -603,24 +606,39 @@ def _build_summary_from_rows(
             outcome = "Wrong"
             wrong_count += 1
 
-        question_rows.append(
-            {
-                "question_order": a["question_order"],
-                "question_text": a["question_text_snapshot"],
-                "selected_option": sel,
-                "selected_answer_display": _option_text_for(a, sel),
-                "outcome": outcome,
-            }
-        )
+        q_item: Dict[str, Any] = {
+            "question_order": a["question_order"],
+            "question_text": a["question_text_snapshot"],
+            "selected_option": sel,
+            "selected_answer_display": _option_text_for(a, sel),
+            "outcome": outcome,
+        }
+        if include_paper:
+            corr = a["correct_option_snapshot"]
+            q_item.update(
+                {
+                    "option_a": a["option_a_snapshot"],
+                    "option_b": a["option_b_snapshot"],
+                    "option_c": a["option_c_snapshot"],
+                    "option_d": a["option_d_snapshot"],
+                    "correct_option": corr,
+                    "correct_answer_display": _option_text_for(a, corr),
+                }
+            )
+        question_rows.append(q_item)
 
     reason = attempt["submission_reason"] or "manual"
     return {
         "student_id": student["student_id"],
         "student_name": student["name"],
+        "email": student["email"],
+        "phone": student["phone"],
         "class_name": student["class_name"],
+        "board": student["board"],
         "attempt_id": attempt["id"],
         "attempt_number": int(attempt["attempt_number"] or 1),
         "exam_name": attempt["exam_name"] or Config.EXAM_TITLE,
+        "status": attempt["status"],
         "score": score,
         "total_questions": total_q,
         "percentage": percentage,
@@ -662,7 +680,7 @@ def build_result_summary(
 
 
 def build_result_summary_by_attempt_id(
-    db: sqlite3.Connection, attempt_id: int
+    db: sqlite3.Connection, attempt_id: int, include_paper: bool = True
 ) -> Optional[Dict[str, Any]]:
     attempt = db.execute(
         "SELECT * FROM exam_attempts WHERE id = ?", (attempt_id,)
@@ -675,7 +693,149 @@ def build_result_summary_by_attempt_id(
     student = get_student_by_id(db, attempt["student_id"])
     if student is None:
         return None
-    return _build_summary_from_rows(db, student, attempt)
+    return _build_summary_from_rows(db, student, attempt, include_paper=include_paper)
+
+
+def build_student_exam_history(
+    db: sqlite3.Connection, student_id: str
+) -> Optional[Dict[str, Any]]:
+    """Return full profile, all past/active attempts with full exam papers, and violations."""
+    student = get_student_by_id(db, student_id)
+    if student is None:
+        return None
+
+    attempt_rows = db.execute(
+        """
+        SELECT * FROM exam_attempts
+        WHERE student_id = ?
+        ORDER BY id DESC
+        """,
+        (student["student_id"],),
+    ).fetchall()
+
+    attempts: List[Dict[str, Any]] = []
+    submitted_percentages: List[float] = []
+    submitted_scores: List[int] = []
+    best_attempt: Optional[Dict[str, Any]] = None
+    in_progress_count = 0
+    total_violations = 0
+
+    for raw_attempt in attempt_rows:
+        attempt = sync_attempt_expiry(db, raw_attempt)
+        total_violations += int(attempt["violation_count"] or 0)
+        if attempt["status"] == "submitted":
+            summary = _build_summary_from_rows(db, student, attempt, include_paper=True)
+            attempts.append(summary)
+            submitted_scores.append(int(summary["score"]))
+            submitted_percentages.append(float(summary["percentage"]))
+            if best_attempt is None or summary["percentage"] > best_attempt["percentage"]:
+                best_attempt = summary
+        else:
+            in_progress_count += 1
+            answers = get_attempt_questions(db, attempt["id"])
+            q_rows = [
+                {
+                    "question_order": a["question_order"],
+                    "question_text": a["question_text_snapshot"],
+                    "option_a": a["option_a_snapshot"],
+                    "option_b": a["option_b_snapshot"],
+                    "option_c": a["option_c_snapshot"],
+                    "option_d": a["option_d_snapshot"],
+                    "selected_option": a["selected_option"],
+                    "selected_answer_display": _option_text_for(a, a["selected_option"]),
+                    "correct_option": a["correct_option_snapshot"],
+                    "correct_answer_display": _option_text_for(a, a["correct_option_snapshot"]),
+                    "outcome": "In Progress",
+                }
+                for a in answers
+            ]
+            attempts.append(
+                {
+                    "student_id": student["student_id"],
+                    "student_name": student["name"],
+                    "email": student["email"],
+                    "phone": student["phone"],
+                    "class_name": student["class_name"],
+                    "board": student["board"],
+                    "attempt_id": attempt["id"],
+                    "attempt_number": int(attempt["attempt_number"] or 1),
+                    "exam_name": attempt["exam_name"] or Config.EXAM_TITLE,
+                    "status": "in_progress",
+                    "score": None,
+                    "total_questions": int(attempt["total_questions"] or len(answers) or 10),
+                    "percentage": None,
+                    "percentage_display": "-",
+                    "start_time_display": format_local_dt(attempt["start_time"]),
+                    "end_time_display": "-",
+                    "time_taken_display": "-",
+                    "submission_reason_label": "In Progress",
+                    "violation_count": int(attempt["violation_count"] or 0),
+                    "correct_count": 0,
+                    "wrong_count": 0,
+                    "skipped_count": 0,
+                    "questions": q_rows,
+                }
+            )
+
+    viol_rows = db.execute(
+        """
+        SELECT v.id, v.attempt_id, a.exam_name, v.event_type, v.violated_at
+        FROM tab_violations v
+        LEFT JOIN exam_attempts a ON a.id = v.attempt_id
+        WHERE v.student_id = ?
+        ORDER BY v.violated_at DESC
+        """,
+        (student["student_id"],),
+    ).fetchall()
+    violations = [
+        {
+            "id": v["id"],
+            "attempt_id": v["attempt_id"],
+            "exam_name": v["exam_name"] or Config.EXAM_TITLE,
+            "event_type": v["event_type"],
+            "violated_at": format_local_dt(v["violated_at"]),
+        }
+        for v in viol_rows
+    ]
+
+    submitted_count = len(submitted_scores)
+    avg_score = round(sum(submitted_scores) / submitted_count, 1) if submitted_count else 0.0
+    avg_pct = (
+        round(sum(submitted_percentages) / submitted_count, 1) if submitted_count else 0.0
+    )
+    avg_pct_display = (
+        f"{int(avg_pct)}%" if float(avg_pct).is_integer() else f"{avg_pct}%"
+    ) if submitted_count else "-"
+    best_score_display = (
+        f"{best_attempt['score']} / {best_attempt['total_questions']} ({best_attempt['percentage_display']})"
+        if best_attempt is not None
+        else "-"
+    )
+
+    return {
+        "student": {
+            "student_id": student["student_id"],
+            "name": student["name"],
+            "email": student["email"],
+            "phone": student["phone"],
+            "dob": student["dob"],
+            "class_name": student["class_name"],
+            "board": student["board"],
+            "is_active": bool(student["is_active"]),
+            "exam_enabled": bool(student["exam_enabled"]),
+        },
+        "summary": {
+            "total_attempts": len(attempts),
+            "submitted_count": submitted_count,
+            "in_progress_count": in_progress_count,
+            "avg_score": avg_score,
+            "avg_percentage_display": avg_pct_display,
+            "best_score_display": best_score_display,
+            "total_violations": total_violations,
+        },
+        "attempts": attempts,
+        "violations": violations,
+    }
 
 
 def get_submitted_attempts_for_student(

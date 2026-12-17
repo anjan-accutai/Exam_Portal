@@ -28,6 +28,7 @@ from routes.admin import (
     api_admin_dashboard,
     api_admin_delete_all_questions,
     api_admin_delete_question,
+    api_admin_download_attempt_paper_pdf,
     api_admin_download_attempt_pdf,
     api_admin_download_question_template,
     api_admin_download_student_pdf,
@@ -36,6 +37,7 @@ from routes.admin import (
     api_admin_login,
     api_admin_questions,
     api_admin_save_exam_config,
+    api_admin_student_history,
     api_admin_students,
     api_admin_toggle_student_exam,
     api_admin_toggle_student_status,
@@ -779,3 +781,105 @@ def test_student_institute_status_toggle_and_guards(db_conn):
         LoginPayload(student_id="STU501", dob="2015-03-14"), _make_request(), db_conn
     )
     assert login_back.status_code == 200
+
+
+def test_admin_student_complete_exam_history_and_past_papers(db_conn):
+    admin_req = _make_request(cookies=_admin_cookie())
+
+    # Create student with name & phone number so admin can search by them
+    create_resp = api_admin_add_student(
+        StudentCreatePayload(
+            name="Meera Nair",
+            email="meera.nair@example.com",
+            phone="9811223344",
+            dob="2015-06-15",
+            class_name="Class 5",
+            board="ICSE",
+            exam_enabled=True,
+        ),
+        admin_req,
+        db_conn,
+    )
+    assert create_resp.status_code == 201
+    sid = json.loads(create_resp.body.decode("utf-8"))["student_id"]
+    stu_req = _make_request(cookies=_student_cookie(sid))
+
+    # Take 2 exams over time
+    ans_map = {
+        r["id"]: r["correct_option"]
+        for r in db_conn.execute("SELECT id, correct_option FROM questions").fetchall()
+    }
+    api_admin_save_exam_config(
+        ExamConfigPayload(
+            class_name="Class 5",
+            exam_name="Midterm Computer",
+            chapters=[],
+            sub_topics=[],
+            question_count=5,
+        ),
+        admin_req,
+        db_conn,
+    )
+    s1 = api_guidelines_accept(GuidelinesAcceptPayload(accepted=True), stu_req, db_conn)
+    for q in s1["questions"][:3]:
+        api_save_answer(
+            AnswerPayload(question_id=q["question_id"], selected_option=ans_map[q["question_id"]]),
+            stu_req,
+            db_conn,
+        )
+    sub1 = api_submit_exam(SubmitPayload(reason="manual"), stu_req, db_conn)
+    att1_id = sub1["result"]["attempt_id"]
+
+    api_admin_save_exam_config(
+        ExamConfigPayload(
+            class_name="Class 5",
+            exam_name="Final Computer",
+            chapters=[],
+            sub_topics=[],
+            question_count=5,
+        ),
+        admin_req,
+        db_conn,
+    )
+    api_admin_toggle_student_exam(sid, ExamTogglePayload(exam_enabled=True), admin_req, db_conn)
+    s2 = api_guidelines_accept(GuidelinesAcceptPayload(accepted=True), stu_req, db_conn)
+    for q in s2["questions"]:
+        api_save_answer(
+            AnswerPayload(question_id=q["question_id"], selected_option=ans_map[q["question_id"]]),
+            stu_req,
+            db_conn,
+        )
+    sub2 = api_submit_exam(SubmitPayload(reason="manual"), stu_req, db_conn)
+    att2_id = sub2["result"]["attempt_id"]
+
+    # Dashboard records & attempts include phone number for name + phone lookup
+    dash = api_admin_dashboard(admin_req, db_conn)
+    dash_record = next(r for r in dash["records"] if r["student_id"] == sid)
+    assert dash_record["name"] == "Meera Nair"
+    assert dash_record["phone"] == "9811223344"
+    dash_attempts = [a for a in dash["attempts"] if a["student_id"] == sid]
+    assert len(dash_attempts) == 2
+    assert all(a["phone"] == "9811223344" for a in dash_attempts)
+
+    # Complete student history includes summary, both results, and full past exam papers
+    history = api_admin_student_history(sid, admin_req, db_conn)
+    assert history["student"]["name"] == "Meera Nair"
+    assert history["student"]["phone"] == "9811223344"
+    assert history["summary"]["total_attempts"] == 2
+    assert history["summary"]["submitted_count"] == 2
+    assert history["summary"]["best_score_display"] == "5 / 5 (100%)"
+    assert len(history["attempts"]) == 2
+    assert [a["attempt_id"] for a in history["attempts"]] == [att2_id, att1_id]
+
+    for att in history["attempts"]:
+        assert len(att["questions"]) == 5
+        for q in att["questions"]:
+            assert "option_a" in q and "option_d" in q
+            assert q["correct_option"] in ("A", "B", "C", "D")
+            assert q["correct_answer_display"]
+
+    # Admin Past Exam Paper PDF downloads cleanly for old attempt
+    paper_pdf = api_admin_download_attempt_paper_pdf(att1_id, admin_req, db_conn)
+    assert paper_pdf.media_type == "application/pdf"
+    assert paper_pdf.body.startswith(b"%PDF-")
+    assert len(paper_pdf.body) > 1000
