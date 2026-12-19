@@ -3,8 +3,10 @@ import io
 import json
 import os
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+import jwt
 import openpyxl
 import pytest
 
@@ -12,10 +14,17 @@ BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from auth import ADMIN_COOKIE_NAME, STUDENT_COOKIE_NAME, decode_session, encode_session
-from db import get_connection, init_db
+from auth import AuthError, get_app_role, require_admin_claims, verify_supabase_jwt
+from db import (
+    DualRow,
+    backup_sqlite_db,
+    get_connection,
+    init_db,
+    is_postgres_dsn,
+    restore_sqlite_db,
+    translate_sql_for_postgres,
+)
 from routes.admin import (
-    AdminLoginPayload,
     BulkExamTogglePayload,
     ExamConfigPayload,
     ExamTogglePayload,
@@ -34,9 +43,9 @@ from routes.admin import (
     api_admin_download_student_pdf,
     api_admin_edit_question,
     api_admin_get_exam_configs,
-    api_admin_login,
     api_admin_questions,
     api_admin_save_exam_config,
+    api_admin_session,
     api_admin_student_history,
     api_admin_students,
     api_admin_toggle_student_exam,
@@ -47,13 +56,11 @@ from routes.admin import (
 from routes.student import (
     AnswerPayload,
     GuidelinesAcceptPayload,
-    LoginPayload,
     SubmitPayload,
     ViolationPayload,
     api_download_result_pdf,
     api_exam_status,
     api_guidelines_accept,
-    api_login,
     api_record_violation,
     api_result,
     api_save_answer,
@@ -62,25 +69,74 @@ from routes.student import (
 )
 from seed import seed_if_empty
 
+TEST_SUPABASE_URL = "https://test-project.supabase.co"
+TEST_JWT_SECRET = "test-supabase-jwt-secret-at-least-32-bytes"
 
-def _make_request(cookies=None, admin_passcode="secret-admin", secret_key="test-secret"):
+
+def _make_jwt(
+    sub: str,
+    role: str = None,
+    email: str = "",
+    student_id: str = None,
+    user_metadata: dict = None,
+    exp_offset: int = 3600,
+    secret: str = TEST_JWT_SECRET,
+) -> str:
+    now = int(time.time())
+    app_meta = {}
+    if role is not None:
+        app_meta["role"] = role
+    if student_id is not None:
+        app_meta["student_id"] = student_id
+    payload = {
+        "sub": sub,
+        "aud": "authenticated",
+        "iss": f"{TEST_SUPABASE_URL}/auth/v1",
+        "iat": now,
+        "exp": now + exp_offset,
+        "email": email,
+        "app_metadata": app_meta,
+        "user_metadata": user_metadata or {},
+    }
+    return jwt.encode(payload, secret, algorithm="HS256")
+
+
+def _make_request(
+    bearer_token: str = None,
+    headers: dict = None,
+    supabase_url: str = TEST_SUPABASE_URL,
+    supabase_jwt_secret: str = TEST_JWT_SECRET,
+    supabase_jwks_client=None,
+):
+    req_headers = dict(headers or {})
+    if bearer_token:
+        req_headers["Authorization"] = f"Bearer {bearer_token}"
     return SimpleNamespace(
-        cookies=cookies or {},
+        headers=req_headers,
         app=SimpleNamespace(
             state=SimpleNamespace(
-                admin_passcode=admin_passcode,
-                secret_key=secret_key,
+                supabase_url=supabase_url,
+                supabase_jwt_secret=supabase_jwt_secret,
+                supabase_jwt_audience="authenticated",
+                supabase_jwks_client=supabase_jwks_client,
             )
         ),
     )
 
 
-def _student_cookie(student_id: str, secret_key="test-secret"):
-    return {STUDENT_COOKIE_NAME: encode_session({"student_id": student_id}, secret_key)}
+def _student_request(student_id: str, email: str = "", sub: str = None):
+    token = _make_jwt(
+        sub=sub or f"sub-{student_id}",
+        role="student",
+        email=email,
+        student_id=student_id,
+    )
+    return _make_request(bearer_token=token)
 
 
-def _admin_cookie(secret_key="test-secret"):
-    return {ADMIN_COOKIE_NAME: encode_session({"admin": True}, secret_key)}
+def _admin_request(sub: str = "admin-uid-1", email: str = "admin@example.com"):
+    token = _make_jwt(sub=sub, role="admin", email=email)
+    return _make_request(bearer_token=token)
 
 
 def _build_class5_excel_bytes(count: int = 60) -> bytes:
@@ -129,7 +185,7 @@ def db_conn(tmp_path):
     conn = get_connection(db_file)
     try:
         assert conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 0
-        admin_req = _make_request(cookies=_admin_cookie())
+        admin_req = _admin_request()
         upload_resp = api_admin_upload_questions_excel(
             request=admin_req,
             file=_make_upload_file("class5.xlsx", _build_class5_excel_bytes(60)),
@@ -142,39 +198,63 @@ def db_conn(tmp_path):
         conn.close()
 
 
-def test_student_login_validation_and_session(db_conn):
-    req = _make_request()
-    admin_req = _make_request(cookies=_admin_cookie())
+def test_student_session_validation_and_email_linking(db_conn):
+    unauth_req = _make_request()
+    admin_req = _admin_request()
 
-    r_bad_id = api_login(LoginPayload(student_id="UNKNOWN", dob="2015-02-25"), req, db_conn)
-    assert r_bad_id.status_code == 401
+    r_unauth = api_session(unauth_req, db_conn)
+    assert r_unauth["authenticated"] is False
+    assert r_unauth["state"] == "unauthenticated"
 
-    r_bad_dob = api_login(LoginPayload(student_id="STU108", dob="2000-01-01"), req, db_conn)
-    assert r_bad_dob.status_code == 401
+    # Unregistered email/sub is rejected with 403
+    unknown_req = _make_request(bearer_token=_make_jwt(sub="unknown-uid", role="student", email="nobody@example.com"))
+    r_unknown = api_session(unknown_req, db_conn)
+    assert r_unknown.status_code == 403
 
-    # By default, uploaded questions do NOT auto-assign exams to students
-    r_no_exam = api_login(LoginPayload(student_id="stu108", dob="2015-02-25"), req, db_conn)
-    assert r_no_exam.status_code == 200
-    assert json.loads(r_no_exam.body)["state"] == "no_exam"
+    # Registered student linked via verified email (even without student_id in app_metadata)
+    api_admin_add_student(
+        StudentCreatePayload(
+            student_id="STU991",
+            name="Email Linked Student",
+            email="linked.student@example.com",
+            phone="9998887776",
+            dob="2015-02-25",
+            class_name="Class 5",
+            board="CBSE",
+            exam_enabled=False,
+        ),
+        admin_req,
+        db_conn,
+    )
+    email_req = _make_request(
+        bearer_token=_make_jwt(sub="supa-uid-991", email="Linked.Student@example.com")
+    )
+    r_no_exam = api_session(email_req, db_conn)
+    assert r_no_exam["authenticated"] is True
+    assert r_no_exam["state"] == "no_exam"
 
-    # Once admin selects STU108 for the exam, student sees pending state
-    api_admin_toggle_student_exam("STU108", ExamTogglePayload(exam_enabled=True), admin_req, db_conn)
-    r_ok = api_login(LoginPayload(student_id="stu108", dob="2015-02-25"), req, db_conn)
-    assert r_ok.status_code == 200
-    body = json.loads(r_ok.body)
-    assert body["state"] == "pending"
-    assert body["student"]["student_id"] == "STU108"
-    assert body["student"]["class_name"] == "Class 5"
-    assert body["question_count"] == 10
-    assert body["duration_minutes"] == 20
+    # Verify supabase_user_id was bound to the student row
+    bound = db_conn.execute(
+        "SELECT supabase_user_id FROM students WHERE student_id = 'STU991'"
+    ).fetchone()
+    assert bound["supabase_user_id"] == "supa-uid-991"
+
+    # Once admin selects STU991 for the exam, student sees pending state
+    api_admin_toggle_student_exam("STU991", ExamTogglePayload(exam_enabled=True), admin_req, db_conn)
+    r_ok = api_session(email_req, db_conn)
+    assert r_ok["state"] == "pending"
+    assert r_ok["student"]["student_id"] == "STU991"
+    assert r_ok["student"]["class_name"] == "Class 5"
+    assert r_ok["question_count"] == 10
+    assert r_ok["duration_minutes"] == 20
 
 
 def test_random_pool_sampling_and_multi_chapter_subtopic_config(db_conn):
-    admin_req = _make_request(cookies=_admin_cookie())
+    admin_req = _admin_request()
 
     # Class without uploaded questions should fail cleanly even if enabled
     api_admin_toggle_student_exam("STU101", ExamTogglePayload(exam_enabled=True), admin_req, db_conn)
-    req_c8 = _make_request(cookies=_student_cookie("STU101"))
+    req_c8 = _student_request("STU101")
     r_no_q = api_guidelines_accept(GuidelinesAcceptPayload(accepted=True), req_c8, db_conn)
     assert r_no_q.status_code == 400
     assert "Class 8" in json.loads(r_no_q.body)["detail"]
@@ -222,7 +302,7 @@ def test_random_pool_sampling_and_multi_chapter_subtopic_config(db_conn):
 
     draws = []
     for sid in target_sids:
-        req = _make_request(cookies=_student_cookie(sid))
+        req = _student_request(sid)
         sess = api_session(req, db_conn)
         assert sess["question_count"] == 12
         assert sess["duration_minutes"] == 20
@@ -243,18 +323,18 @@ def test_random_pool_sampling_and_multi_chapter_subtopic_config(db_conn):
 
 
 def test_guidelines_required_before_start(db_conn):
-    admin_req = _make_request(cookies=_admin_cookie())
+    admin_req = _admin_request()
     api_admin_toggle_student_exam("STU501", ExamTogglePayload(exam_enabled=True), admin_req, db_conn)
-    req = _make_request(cookies=_student_cookie("STU501"))
+    req = _student_request("STU501")
     r_fail = api_guidelines_accept(GuidelinesAcceptPayload(accepted=False), req, db_conn)
     assert r_fail.status_code == 400
     assert db_conn.execute("SELECT COUNT(*) FROM exam_attempts").fetchone()[0] == 0
 
 
 def test_autosave_change_answer_resume_submit_and_pdf(db_conn):
-    admin_req = _make_request(cookies=_admin_cookie())
+    admin_req = _admin_request()
     api_admin_toggle_student_exam("STU108", ExamTogglePayload(exam_enabled=True), admin_req, db_conn)
-    req = _make_request(cookies=_student_cookie("STU108"))
+    req = _student_request("STU108")
     state = api_guidelines_accept(GuidelinesAcceptPayload(accepted=True), req, db_conn)
     assigned_q_ids = [q["question_id"] for q in state["questions"]]
 
@@ -307,9 +387,9 @@ def test_autosave_change_answer_resume_submit_and_pdf(db_conn):
 
 
 def test_tab_violations_warn_twice_and_submit_on_third(db_conn):
-    admin_req = _make_request(cookies=_admin_cookie())
+    admin_req = _admin_request()
     api_admin_toggle_student_exam("STU502", ExamTogglePayload(exam_enabled=True), admin_req, db_conn)
-    req = _make_request(cookies=_student_cookie("STU502"))
+    req = _student_request("STU502")
     api_guidelines_accept(GuidelinesAcceptPayload(accepted=True), req, db_conn)
 
     v1 = api_record_violation(ViolationPayload(event_type="tab_hidden"), req, db_conn)
@@ -333,9 +413,9 @@ def test_tab_violations_warn_twice_and_submit_on_third(db_conn):
 
 
 def test_server_side_deadline_enforcement(db_conn):
-    admin_req = _make_request(cookies=_admin_cookie())
+    admin_req = _admin_request()
     api_admin_toggle_student_exam("STU503", ExamTogglePayload(exam_enabled=True), admin_req, db_conn)
-    req = _make_request(cookies=_student_cookie("STU503"))
+    req = _student_request("STU503")
     state = api_guidelines_accept(GuidelinesAcceptPayload(accepted=True), req, db_conn)
 
     past_start = datetime.now(timezone.utc) - timedelta(minutes=25)
@@ -359,10 +439,29 @@ def test_server_side_deadline_enforcement(db_conn):
 def test_admin_auth_csv_students_and_excel_upload(db_conn):
     unauth_req = _make_request()
     assert api_admin_dashboard(unauth_req, db_conn).status_code == 401
-    assert api_admin_login(AdminLoginPayload(passcode="wrong"), unauth_req).status_code == 401
-    assert api_admin_login(AdminLoginPayload(passcode="secret-admin"), unauth_req).status_code == 200
+    assert api_admin_session(unauth_req) == {"authenticated": False}
 
-    admin_req = _make_request(cookies=_admin_cookie())
+    # Spoofed role in user_metadata must NOT grant admin access (403)
+    spoofed_req = _make_request(
+        bearer_token=_make_jwt(
+            sub="spoof-uid",
+            role="student",
+            user_metadata={"role": "admin"},
+        )
+    )
+    assert api_admin_dashboard(spoofed_req, db_conn).status_code == 403
+    assert api_admin_session(spoofed_req).status_code == 403
+
+    # Expired or wrong-secret token must be rejected with 401
+    expired_req = _make_request(bearer_token=_make_jwt(sub="admin-1", role="admin", exp_offset=-60))
+    assert api_admin_dashboard(expired_req, db_conn).status_code == 401
+    bad_sig_req = _make_request(
+        bearer_token=_make_jwt(sub="admin-1", role="admin", secret="wrong-jwt-secret-that-is-over-32-bytes")
+    )
+    assert api_admin_dashboard(bad_sig_req, db_conn).status_code == 401
+
+    admin_req = _admin_request()
+    assert api_admin_session(admin_req)["authenticated"] is True
     add_stu = api_admin_add_student(
         StudentCreatePayload(
             student_id="STU599",
@@ -379,7 +478,7 @@ def test_admin_auth_csv_students_and_excel_upload(db_conn):
     )
     assert add_stu.status_code == 201
 
-    stu_req = _make_request(cookies=_student_cookie("STU599"))
+    stu_req = _student_request("STU599")
     start_state = api_guidelines_accept(GuidelinesAcceptPayload(accepted=True), stu_req, db_conn)
     first_qid = start_state["questions"][0]["question_id"]
     api_submit_exam(SubmitPayload(reason="manual"), stu_req, db_conn)
@@ -407,14 +506,15 @@ def test_admin_auth_csv_students_and_excel_upload(db_conn):
     assert pdf_resp.media_type == "application/pdf"
     assert pdf_resp.body.startswith(b"%PDF-")
 
-    token = encode_session({"student_id": "STU599"}, "test-secret")
-    assert decode_session(token, "test-secret")["student_id"] == "STU599"
-    assert decode_session(token, "wrong-secret") is None
+    valid_claims = verify_supabase_jwt(_make_jwt(sub="u1", role="admin"), admin_req)
+    assert get_app_role(valid_claims) == "admin"
+    with pytest.raises(AuthError):
+        require_admin_claims(spoofed_req)
 
 
 def test_admin_exam_assignment_toggle_and_bulk(db_conn):
-    admin_req = _make_request(cookies=_admin_cookie())
-    stu_req = _make_request(cookies=_student_cookie("STU504"))
+    admin_req = _admin_request()
+    stu_req = _student_request("STU504")
 
     # Student starts with No Exam by default
     sess = api_session(stu_req, db_conn)
@@ -442,7 +542,7 @@ def test_admin_exam_assignment_toggle_and_bulk(db_conn):
 
 
 def test_excel_template_9_columns_validation_and_delete_all(db_conn):
-    admin_req = _make_request(cookies=_admin_cookie())
+    admin_req = _admin_request()
 
     tpl_resp = api_admin_download_question_template(admin_req)
     assert (
@@ -510,7 +610,9 @@ def test_excel_template_9_columns_validation_and_delete_all(db_conn):
     assert db_conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 1
 
     # Edit the uploaded question (reject blank fields, accept valid update)
+    # After deleting all questions and uploading a fresh one, ID restarts from 1
     qid = api_admin_questions(admin_req, db_conn)["questions"][0]["id"]
+    assert qid == 1
     bad_edit = api_admin_edit_question(
         qid,
         QuestionUpdatePayload(
@@ -555,8 +657,8 @@ def test_excel_template_9_columns_validation_and_delete_all(db_conn):
 
 
 def test_multiple_exams_over_time_preserves_old_results(db_conn):
-    admin_req = _make_request(cookies=_admin_cookie())
-    stu_req = _make_request(cookies=_student_cookie("STU506"))
+    admin_req = _admin_request()
+    stu_req = _student_request("STU506")
 
     # Round 1: Unit Test 1 (5 questions)
     api_admin_save_exam_config(
@@ -666,7 +768,7 @@ def test_multiple_exams_over_time_preserves_old_results(db_conn):
 
 
 def test_create_student_required_fields_and_auto_id(db_conn):
-    admin_req = _make_request(cookies=_admin_cookie())
+    admin_req = _admin_request()
 
     # Missing required fields (e.g. blank email or board) rejected with 400
     missing_resp = api_admin_add_student(
@@ -733,7 +835,7 @@ def test_create_student_required_fields_and_auto_id(db_conn):
 
 
 def test_student_institute_status_toggle_and_guards(db_conn):
-    admin_req = _make_request(cookies=_admin_cookie())
+    admin_req = _admin_request()
 
     # Student STU501 starts as Studying (is_active=True) and can be assigned an exam
     res_enable = api_admin_toggle_student_exam(
@@ -742,7 +844,7 @@ def test_student_institute_status_toggle_and_guards(db_conn):
     assert res_enable["exam_enabled"] is True
 
     # Student completes an exam first
-    stu_req = _make_request(cookies=_student_cookie("STU501"))
+    stu_req = _student_request("STU501")
     api_guidelines_accept(GuidelinesAcceptPayload(accepted=True), stu_req, db_conn)
     api_submit_exam(SubmitPayload(reason="manual"), stu_req, db_conn)
 
@@ -758,11 +860,9 @@ def test_student_institute_status_toggle_and_guards(db_conn):
     )
     assert assign_left.status_code == 400
 
-    # Student who left cannot log in (403)
-    login_left = api_login(
-        LoginPayload(student_id="STU501", dob="2015-03-14"), _make_request(), db_conn
-    )
-    assert login_left.status_code == 403
+    # Student who left cannot access session (403)
+    sess_left = api_session(stu_req, db_conn)
+    assert sess_left.status_code == 403
 
     # Dashboard still preserves historical exam attempts and reflects is_active=False
     dash = api_admin_dashboard(admin_req, db_conn)
@@ -772,19 +872,17 @@ def test_student_institute_status_toggle_and_guards(db_conn):
     stu501_attempt = next(a for a in dash["attempts"] if a["student_id"] == "STU501")
     assert stu501_attempt["student_is_active"] is False
 
-    # Re-activating back to Currently Studying restores login and exam assignment
+    # Re-activating back to Currently Studying restores session access and exam assignment
     toggle_back = api_admin_toggle_student_status(
         "STU501", StudentStatusPayload(is_active=True), admin_req, db_conn
     )
     assert toggle_back == {"ok": True, "student_id": "STU501", "is_active": True}
-    login_back = api_login(
-        LoginPayload(student_id="STU501", dob="2015-03-14"), _make_request(), db_conn
-    )
-    assert login_back.status_code == 200
+    sess_back = api_session(stu_req, db_conn)
+    assert sess_back["authenticated"] is True
 
 
 def test_admin_student_complete_exam_history_and_past_papers(db_conn):
-    admin_req = _make_request(cookies=_admin_cookie())
+    admin_req = _admin_request()
 
     # Create student with name & phone number so admin can search by them
     create_resp = api_admin_add_student(
@@ -802,7 +900,7 @@ def test_admin_student_complete_exam_history_and_past_papers(db_conn):
     )
     assert create_resp.status_code == 201
     sid = json.loads(create_resp.body.decode("utf-8"))["student_id"]
-    stu_req = _make_request(cookies=_student_cookie(sid))
+    stu_req = _student_request(sid)
 
     # Take 2 exams over time
     ans_map = {
@@ -883,3 +981,44 @@ def test_admin_student_complete_exam_history_and_past_papers(db_conn):
     assert paper_pdf.media_type == "application/pdf"
     assert paper_pdf.body.startswith(b"%PDF-")
     assert len(paper_pdf.body) > 1000
+
+
+def test_postgres_compat_helpers():
+    assert is_postgres_dsn("postgresql://user:pass@192.168.1.10:5432/exam_portal") is True
+    assert is_postgres_dsn("postgres://user:pass@host/db") is True
+    assert is_postgres_dsn("C:/data/exam_portal.db") is False
+
+    sql = "SELECT * FROM students WHERE student_id = ? AND name != 'What''s ?'"
+    translated = translate_sql_for_postgres(sql, has_params=True)
+    assert translated == "SELECT * FROM students WHERE student_id = %s AND name != 'What''s ?'"
+
+    row = DualRow(["student_id", "name"], ["1050123456", "Aarav"])
+    assert row["student_id"] == "1050123456"
+    assert row[0] == "1050123456"
+    assert row[1] == "Aarav"
+    assert row.keys() == ["student_id", "name"]
+
+
+def test_sqlite_backup_and_restore(tmp_path):
+    src_db = str(tmp_path / "src.db")
+    init_db(src_db)
+    seed_if_empty(src_db)
+
+    backup_file = str(tmp_path / "backup.db")
+    backup_sqlite_db(src_db, backup_file)
+
+    dst_db = str(tmp_path / "restored.db")
+    restore_sqlite_db(backup_file, dst_db)
+    conn = get_connection(dst_db)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM students").fetchone()[0] > 0
+    finally:
+        conn.close()
+
+    bad_file = str(tmp_path / "bad.db")
+    init_conn = get_connection(bad_file)
+    init_conn.execute("CREATE TABLE unrelated (id INTEGER)")
+    init_conn.commit()
+    init_conn.close()
+    with pytest.raises(ValueError):
+        restore_sqlite_db(bad_file, dst_db)

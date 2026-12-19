@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import Layout from "../components/Layout";
-import { studentApi } from "../api";
+import { downloadAuthenticatedFile, studentApi } from "../api";
 
 export default function ResultPage({
   examTitle,
@@ -58,12 +58,18 @@ export default function ResultPage({
               {result.class_name ? ` · ${result.class_name}` : ""})
             </p>
           </div>
-          <a
-            href={`/api/result/pdf?attempt_id=${result.attempt_id}`}
+          <button
+            type="button"
             className="btn btn-primary"
+            onClick={() =>
+              downloadAuthenticatedFile(
+                `/api/result/pdf?attempt_id=${result.attempt_id}`,
+                `exam_result_${result.student_id}_attempt${result.attempt_number || 1}.pdf`
+              )
+            }
           >
             Download result PDF
-          </a>
+          </button>
         </div>
 
         <hr style={{ border: 0, borderTop: "1px solid var(--border)", margin: "1.25rem 0" }} />
@@ -181,12 +187,18 @@ export default function ResultPage({
                         >
                           {p.attempt_id === result.attempt_id ? "Viewing" : "View"}
                         </button>
-                        <a
-                          href={`/api/result/pdf?attempt_id=${p.attempt_id}`}
+                        <button
+                          type="button"
                           className="btn btn-outline btn-sm"
+                          onClick={() =>
+                            downloadAuthenticatedFile(
+                              `/api/result/pdf?attempt_id=${p.attempt_id}`,
+                              `exam_result_attempt${p.attempt_number}.pdf`
+                            )
+                          }
                         >
                           PDF
-                        </a>
+                        </button>
                       </div>
                     </td>
                   </tr>

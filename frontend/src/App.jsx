@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { adminApi, studentApi } from "./api";
+import ProtectedRoute from "./components/ProtectedRoute";
+import { AuthProvider, useAuth } from "./context/AuthContext";
 import AdminDashboardPage from "./pages/AdminDashboardPage";
 import AdminExamsPage from "./pages/AdminExamsPage";
 import AdminLoginPage from "./pages/AdminLoginPage";
@@ -12,7 +14,8 @@ import LoginPage from "./pages/LoginPage";
 import PendingPage from "./pages/PendingPage";
 import ResultPage from "./pages/ResultPage";
 
-function StudentRouter({ session, setSession, refreshSession }) {
+function StudentRouter({ session, setSession, authError }) {
+  const { signOut } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -20,7 +23,7 @@ function StudentRouter({ session, setSession, refreshSession }) {
   }, []);
 
   async function handleLogout() {
-    await studentApi.logout();
+    await signOut();
     setSession({
       authenticated: false,
       state: "unauthenticated",
@@ -79,61 +82,74 @@ function StudentRouter({ session, setSession, refreshSession }) {
           ) : (
             <LoginPage
               examTitle={session.exam_title}
+              externalError={authError}
               onLoginSuccess={handleLoginSuccess}
             />
           )
         }
       />
+
       <Route
-        path="/pending"
         element={
-          state === "pending" || state === "no_exam" ? (
-            <PendingPage session={session} onLogout={handleLogout} />
-          ) : (
-            <Navigate to={defaultStudentRoute()} replace />
-          )
+          <ProtectedRoute
+            allowedRoles={["student"]}
+            redirectTo="/"
+            loadingLabel="Loading exam portal..."
+          />
         }
-      />
-      <Route
-        path="/guidelines"
-        element={
-          state === "pending" ? (
-            <GuidelinesPage
-              session={session}
-              onExamStarted={handleExamStarted}
-              onLogout={handleLogout}
-            />
-          ) : (
-            <Navigate to={defaultStudentRoute()} replace />
-          )
-        }
-      />
-      <Route
-        path="/exam"
-        element={
-          state === "in_progress" ? (
-            <ExamPage session={session} onSubmitted={handleSubmitted} />
-          ) : (
-            <Navigate to={defaultStudentRoute()} replace />
-          )
-        }
-      />
-      <Route
-        path="/result"
-        element={
-          state === "submitted" ? (
-            <ResultPage
-              examTitle={session.exam_title}
-              result={session.result}
-              pastResults={session.past_results || []}
-              onSelectResult={handleSelectResult}
-              onLogout={handleLogout}
-            />
-          ) : (
-            <Navigate to={defaultStudentRoute()} replace />
-          )
-        }
-      />
+      >
+        <Route
+          path="/pending"
+          element={
+            state === "pending" || state === "no_exam" ? (
+              <PendingPage session={session} onLogout={handleLogout} />
+            ) : (
+              <Navigate to={defaultStudentRoute()} replace />
+            )
+          }
+        />
+        <Route
+          path="/guidelines"
+          element={
+            state === "pending" ? (
+              <GuidelinesPage
+                session={session}
+                onExamStarted={handleExamStarted}
+                onLogout={handleLogout}
+              />
+            ) : (
+              <Navigate to={defaultStudentRoute()} replace />
+            )
+          }
+        />
+        <Route
+          path="/exam"
+          element={
+            state === "in_progress" ? (
+              <ExamPage session={session} onSubmitted={handleSubmitted} />
+            ) : (
+              <Navigate to={defaultStudentRoute()} replace />
+            )
+          }
+        />
+        <Route
+          path="/result"
+          element={
+            state === "submitted" ? (
+              <ResultPage
+                examTitle={session.exam_title}
+                result={session.result}
+                pastResults={session.past_results || []}
+                onSelectResult={handleSelectResult}
+                onLogout={handleLogout}
+              />
+            ) : (
+              <Navigate to={defaultStudentRoute()} replace />
+            )
+          }
+        />
+      </Route>
+
       <Route
         path="*"
         element={<Navigate to={defaultStudentRoute()} replace />}
@@ -143,6 +159,7 @@ function StudentRouter({ session, setSession, refreshSession }) {
 }
 
 function AdminRouter({ examTitle }) {
+  const { session: supaSession, role, loading: authLoading, signOut } = useAuth();
   const [adminAuth, setAdminAuth] = useState(null);
   const navigate = useNavigate();
 
@@ -151,25 +168,36 @@ function AdminRouter({ examTitle }) {
   }, []);
 
   const checkAdminSession = useCallback(async () => {
+    if (authLoading) return;
+    if (!supaSession || role !== "admin") {
+      setAdminAuth(false);
+      return;
+    }
     try {
       const res = await adminApi.getSession();
       setAdminAuth(Boolean(res.authenticated));
     } catch (_err) {
       setAdminAuth(false);
     }
-  }, []);
+  }, [authLoading, supaSession, role]);
 
   useEffect(() => {
     checkAdminSession();
   }, [checkAdminSession]);
 
   async function handleAdminLogout() {
-    await adminApi.logout();
+    await signOut();
     setAdminAuth(false);
     navigate("/admin/login");
   }
 
-  if (adminAuth === null) {
+  async function handleUnauthorized() {
+    await signOut();
+    setAdminAuth(false);
+    navigate("/admin/login");
+  }
+
+  if (authLoading || adminAuth === null) {
     return (
       <div className="container container-narrow">
         <div className="card">Loading admin portal...</div>
@@ -195,82 +223,110 @@ function AdminRouter({ examTitle }) {
           )
         }
       />
+
       <Route
-        path="/"
         element={
-          adminAuth ? (
-            <AdminDashboardPage
-              examTitle={examTitle}
-              onLogout={handleAdminLogout}
-              onUnauthorized={() => setAdminAuth(false)}
-            />
-          ) : (
-            <Navigate to="/admin/login" replace />
-          )
+          <ProtectedRoute
+            allowedRoles={["admin"]}
+            redirectTo="/admin/login"
+            loadingLabel="Loading admin portal..."
+          />
         }
-      />
-      <Route
-        path="/students"
-        element={
-          adminAuth ? (
-            <AdminStudentsPage
-              examTitle={examTitle}
-              onLogout={handleAdminLogout}
-              onUnauthorized={() => setAdminAuth(false)}
-            />
-          ) : (
-            <Navigate to="/admin/login" replace />
-          )
-        }
-      />
-      <Route
-        path="/exams"
-        element={
-          adminAuth ? (
-            <AdminExamsPage
-              examTitle={examTitle}
-              onLogout={handleAdminLogout}
-              onUnauthorized={() => setAdminAuth(false)}
-            />
-          ) : (
-            <Navigate to="/admin/login" replace />
-          )
-        }
-      />
-      <Route
-        path="/questions"
-        element={
-          adminAuth ? (
-            <AdminQuestionsPage
-              examTitle={examTitle}
-              onLogout={handleAdminLogout}
-              onUnauthorized={() => setAdminAuth(false)}
-            />
-          ) : (
-            <Navigate to="/admin/login" replace />
-          )
-        }
-      />
+      >
+        <Route
+          path="/"
+          element={
+            adminAuth ? (
+              <AdminDashboardPage
+                examTitle={examTitle}
+                onLogout={handleAdminLogout}
+                onUnauthorized={handleUnauthorized}
+              />
+            ) : (
+              <Navigate to="/admin/login" replace />
+            )
+          }
+        />
+        <Route
+          path="/students"
+          element={
+            adminAuth ? (
+              <AdminStudentsPage
+                examTitle={examTitle}
+                onLogout={handleAdminLogout}
+                onUnauthorized={handleUnauthorized}
+              />
+            ) : (
+              <Navigate to="/admin/login" replace />
+            )
+          }
+        />
+        <Route
+          path="/exams"
+          element={
+            adminAuth ? (
+              <AdminExamsPage
+                examTitle={examTitle}
+                onLogout={handleAdminLogout}
+                onUnauthorized={handleUnauthorized}
+              />
+            ) : (
+              <Navigate to="/admin/login" replace />
+            )
+          }
+        />
+        <Route
+          path="/questions"
+          element={
+            adminAuth ? (
+              <AdminQuestionsPage
+                examTitle={examTitle}
+                onLogout={handleAdminLogout}
+                onUnauthorized={handleUnauthorized}
+              />
+            ) : (
+              <Navigate to="/admin/login" replace />
+            )
+          }
+        />
+      </Route>
+
       <Route path="*" element={<Navigate to="/admin" replace />} />
     </Routes>
   );
 }
 
 function AppShell() {
+  const { session: supaSession, role, loading: authLoading, signOut } = useAuth();
   const [session, setSession] = useState(null);
+  const [authError, setAuthError] = useState("");
 
   const refreshSession = useCallback(async () => {
+    if (authLoading) return;
+    if (!supaSession || role === "admin") {
+      setSession({
+        authenticated: false,
+        state: "unauthenticated",
+        exam_title: "General Assessment Exam",
+      });
+      return;
+    }
     try {
+      setAuthError("");
       const data = await studentApi.getSession();
       setSession(data);
-    } catch (_err) {
+    } catch (err) {
+      if (err.status === 403) {
+        await signOut();
+        setAuthError(err.message);
+      }
       setSession({
         authenticated: false,
         state: "unauthenticated",
         exam_title: "General Assessment Exam",
       });
     }
-  }, []);
+  }, [authLoading, supaSession, role, signOut]);
 
   useEffect(() => {
     refreshSession();
@@ -284,7 +340,7 @@ function AppShell() {
       <Route
         path="/*"
         element={
-          session === null ? (
+          authLoading || session === null ? (
             <div className="container container-narrow">
               <div className="card">Loading exam portal...</div>
             </div>
@@ -292,7 +348,7 @@ function AppShell() {
             <StudentRouter
               session={session}
               setSession={setSession}
-              refreshSession={refreshSession}
+              authError={authError}
             />
           )
         }
@@ -303,8 +359,10 @@ function AppShell() {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <AppShell />
-    </BrowserRouter>
+    <AuthProvider>
+      <BrowserRouter>
+        <AppShell />
+      </BrowserRouter>
+    </AuthProvider>
   );
 }

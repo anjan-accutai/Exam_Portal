@@ -1,5 +1,4 @@
 import csv
-import hmac
 import io
 import re
 import secrets
@@ -9,13 +8,13 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from auth import (
-    ADMIN_COOKIE_NAME,
-    clear_session_cookie,
-    is_admin_authenticated,
-    set_session_cookie,
+    AuthError,
+    check_admin_access,
+    get_app_role,
+    get_optional_claims,
 )
 from config import Config
-from db import get_db
+from db import DB_INTEGRITY_ERRORS, get_db, reset_questions_sequence_if_empty
 from services.exam_service import (
     REASON_LABELS,
     build_result_summary,
@@ -37,10 +36,6 @@ from services.excel_service import (
 from services.pdf_service import generate_exam_paper_pdf, generate_result_pdf
 
 router = APIRouter(prefix="/api/admin")
-
-
-class AdminLoginPayload(BaseModel):
-    passcode: str
 
 
 class StudentCreatePayload(BaseModel):
@@ -108,41 +103,32 @@ def _sync_all_in_progress(db: sqlite3.Connection) -> None:
         sync_attempt_expiry(db, row)
 
 
-def _require_admin(request: Request) -> bool:
-    return is_admin_authenticated(request)
-
-
 @router.get("/session")
 def api_admin_session(request: Request):
-    return {"authenticated": _require_admin(request)}
-
-
-@router.post("/login")
-def api_admin_login(payload: AdminLoginPayload, request: Request):
-    expected = request.app.state.admin_passcode
-    if not hmac.compare_digest(payload.passcode.strip(), expected):
-        return JSONResponse({"detail": "Incorrect admin passcode."}, status_code=401)
-    resp = JSONResponse({"ok": True, "authenticated": True})
-    set_session_cookie(
-        resp,
-        ADMIN_COOKIE_NAME,
-        {"admin": True},
-        request.app.state.secret_key,
-    )
-    return resp
-
-
-@router.post("/logout")
-def api_admin_logout():
-    resp = JSONResponse({"ok": True})
-    clear_session_cookie(resp, ADMIN_COOKIE_NAME)
-    return resp
+    try:
+        claims = get_optional_claims(request)
+    except AuthError as exc:
+        return JSONResponse({"authenticated": False, "detail": exc.detail}, status_code=exc.status_code)
+    if claims is None:
+        return {"authenticated": False}
+    if get_app_role(claims) != "admin":
+        return JSONResponse(
+            {"authenticated": False, "detail": "Admin privileges required."},
+            status_code=403,
+        )
+    return {
+        "authenticated": True,
+        "role": "admin",
+        "email": claims.get("email"),
+        "user_id": claims.get("sub"),
+    }
 
 
 @router.get("/dashboard")
 def api_admin_dashboard(request: Request, db: sqlite3.Connection = Depends(get_db)):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     _sync_all_in_progress(db)
 
@@ -374,8 +360,9 @@ def api_export_results_csv(
     class_name: Optional[str] = None,
     exam_name: Optional[str] = None,
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     _sync_all_in_progress(db)
 
@@ -488,8 +475,9 @@ def api_admin_attempt_detail(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
     summary = build_result_summary_by_attempt_id(db, attempt_id)
     if summary is None:
         return JSONResponse({"detail": "Submitted attempt not found."}, status_code=404)
@@ -502,8 +490,9 @@ def api_admin_download_attempt_pdf(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
     summary = build_result_summary_by_attempt_id(db, attempt_id)
     if summary is None:
         return JSONResponse({"detail": "Result PDF not available for this attempt."}, status_code=404)
@@ -525,8 +514,9 @@ def api_admin_download_attempt_paper_pdf(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
     summary = build_result_summary_by_attempt_id(db, attempt_id, include_paper=True)
     if summary is None:
         return JSONResponse(
@@ -550,8 +540,9 @@ def api_admin_student_history(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
     history = build_student_exam_history(db, student_id)
     if history is None:
         return JSONResponse(
@@ -566,8 +557,9 @@ def api_admin_download_student_pdf(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     summary = build_result_summary(db, student_id)
     if summary is None:
@@ -590,8 +582,9 @@ def api_admin_reset_attempt(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
     db.execute("DELETE FROM exam_attempts WHERE id = ?", (attempt_id,))
     db.commit()
     return {"ok": True}
@@ -599,8 +592,9 @@ def api_admin_reset_attempt(
 
 @router.get("/students")
 def api_admin_students(request: Request, db: sqlite3.Connection = Depends(get_db)):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     rows = db.execute(
         """
@@ -647,8 +641,9 @@ def api_admin_add_student(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     clean_name = payload.name.strip()
     clean_email = payload.email.strip()
@@ -706,7 +701,7 @@ def api_admin_add_student(
             ),
         )
         db.commit()
-    except sqlite3.IntegrityError:
+    except DB_INTEGRITY_ERRORS:
         return JSONResponse(
             {"detail": f"Student ID {clean_id} already exists."}, status_code=409
         )
@@ -737,8 +732,9 @@ def api_admin_delete_student(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     db.execute("DELETE FROM students WHERE student_id = ?", (student_id.strip().upper(),))
     db.commit()
@@ -752,8 +748,9 @@ def api_admin_toggle_student_status(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     clean_id = student_id.strip().upper()
     if payload.is_active:
@@ -779,8 +776,9 @@ def api_admin_toggle_student_exam(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     clean_id = student_id.strip().upper()
     row = db.execute(
@@ -808,8 +806,9 @@ def api_admin_bulk_toggle_exams(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     clean_ids = [sid.strip().upper() for sid in payload.student_ids if sid.strip()]
     if not clean_ids:
@@ -832,8 +831,9 @@ def api_admin_bulk_toggle_exams(
 
 @router.get("/exam-config")
 def api_admin_get_exam_configs(request: Request, db: sqlite3.Connection = Depends(get_db)):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     student_classes = [
         r[0].strip()
@@ -911,8 +911,9 @@ def api_admin_save_exam_config(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     try:
         cfg = upsert_exam_config(
@@ -934,10 +935,15 @@ def api_admin_save_exam_config(
     return {"ok": True, "config": cfg}
 
 
+def _reset_questions_sequence_if_empty(db: sqlite3.Connection) -> None:
+    reset_questions_sequence_if_empty(db)
+
+
 @router.get("/questions")
 def api_admin_questions(request: Request, db: sqlite3.Connection = Depends(get_db)):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     rows = db.execute(
         "SELECT * FROM questions ORDER BY class_name ASC, chapter ASC, sub_topic ASC, id ASC"
@@ -966,8 +972,9 @@ def api_admin_questions(request: Request, db: sqlite3.Connection = Depends(get_d
 
 @router.get("/questions/template.xlsx")
 def api_admin_download_question_template(request: Request):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
     xlsx_bytes = generate_question_template_xlsx()
     return Response(
         content=xlsx_bytes,
@@ -985,8 +992,9 @@ def api_admin_upload_questions_excel(
     replace_existing: bool = Form(False),
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     filename = (file.filename or "").lower()
     if filename and not filename.endswith((".xlsx", ".xlsm")):
@@ -1012,6 +1020,7 @@ def api_admin_upload_questions_excel(
             db.execute(
                 "DELETE FROM questions WHERE id NOT IN (SELECT DISTINCT question_id FROM answers)"
             )
+            _reset_questions_sequence_if_empty(db)
 
         existing_max = db.execute(
             "SELECT COALESCE(MAX(display_order), 0) FROM questions"
@@ -1063,13 +1072,15 @@ def api_admin_delete_all_questions(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     db.execute("UPDATE questions SET is_active = 0")
     deleted = db.execute(
         "DELETE FROM questions WHERE id NOT IN (SELECT DISTINCT question_id FROM answers)"
     ).rowcount
+    _reset_questions_sequence_if_empty(db)
     db.commit()
     remaining_inactive = db.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
     return {
@@ -1086,8 +1097,9 @@ def api_admin_edit_question(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     ans = payload.correct_option.strip().upper()
     clean_class = payload.class_name.strip()
@@ -1147,13 +1159,15 @@ def api_admin_delete_question(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    if not _require_admin(request):
-        return JSONResponse({"detail": "Admin authentication required."}, status_code=401)
+    auth_err = check_admin_access(request)
+    if auth_err is not None:
+        return auth_err
 
     try:
         db.execute("DELETE FROM questions WHERE id = ?", (question_id,))
+        _reset_questions_sequence_if_empty(db)
         db.commit()
-    except sqlite3.IntegrityError:
+    except DB_INTEGRITY_ERRORS:
         return JSONResponse(
             {
                 "detail": "Cannot delete a question used in past attempts."

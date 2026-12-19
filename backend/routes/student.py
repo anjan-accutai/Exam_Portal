@@ -1,18 +1,17 @@
 import sqlite3
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from auth import (
-    STUDENT_COOKIE_NAME,
-    clear_session_cookie,
-    get_student_id,
-    set_session_cookie,
+    AuthError,
+    get_optional_claims,
+    require_claims,
+    resolve_student_from_claims,
 )
 from config import Config
 from db import get_db
 from services.exam_service import (
-    authenticate_student,
     build_result_summary,
     finalize_attempt,
     get_active_attempt_for_student,
@@ -21,7 +20,6 @@ from services.exam_service import (
     get_exam_config_for_class,
     get_latest_submitted_attempt,
     get_remaining_seconds,
-    get_student_by_id,
     get_submitted_attempts_for_student,
     record_tab_violation,
     save_answer,
@@ -45,11 +43,6 @@ def build_guidelines(question_count: int) -> List[str]:
         "You can take the exam only once.",
         "After you submit, you can download your result PDF.",
     ]
-
-
-class LoginPayload(BaseModel):
-    student_id: str
-    dob: str
 
 
 class GuidelinesAcceptPayload(BaseModel):
@@ -151,6 +144,17 @@ def _build_student_session_state(
     return base
 
 
+def _authenticate_student_or_error(
+    request: Request, db: sqlite3.Connection
+) -> Tuple[Optional[Any], Optional[JSONResponse]]:
+    try:
+        claims = require_claims(request)
+        student = resolve_student_from_claims(db, claims)
+        return student, None
+    except AuthError as exc:
+        return None, JSONResponse({"ok": False, "detail": exc.detail}, status_code=exc.status_code)
+
+
 @router.get("/config")
 def api_config():
     return {
@@ -163,76 +167,44 @@ def api_config():
 
 @router.get("/session")
 def api_session(request: Request, db: sqlite3.Connection = Depends(get_db)):
-    student_id = get_student_id(request)
-    if not student_id:
+    try:
+        claims = get_optional_claims(request)
+    except AuthError as exc:
+        return JSONResponse(
+            {
+                "authenticated": False,
+                "state": "unauthenticated",
+                "detail": exc.detail,
+                "exam_title": Config.EXAM_TITLE,
+            },
+            status_code=exc.status_code,
+        )
+    if claims is None:
         return {
             "authenticated": False,
             "state": "unauthenticated",
             "exam_title": Config.EXAM_TITLE,
         }
-    student = get_student_by_id(db, student_id)
-    if student is None or not int(student["is_active"]):
-        return {
-            "authenticated": False,
-            "state": "unauthenticated",
-            "exam_title": Config.EXAM_TITLE,
-        }
+    try:
+        student = resolve_student_from_claims(db, claims)
+    except AuthError as exc:
+        return JSONResponse(
+            {
+                "authenticated": False,
+                "state": "forbidden" if exc.status_code == 403 else "unauthenticated",
+                "detail": exc.detail,
+                "exam_title": Config.EXAM_TITLE,
+            },
+            status_code=exc.status_code,
+        )
     return _build_student_session_state(db, student)
-
-
-@router.post("/login")
-def api_login(
-    payload: LoginPayload,
-    request: Request,
-    db: sqlite3.Connection = Depends(get_db),
-):
-    student = authenticate_student(db, payload.student_id, payload.dob)
-    if student is None:
-        return JSONResponse(
-            {
-                "detail": "Invalid Student ID or Date of Birth. Please check your details and try again."
-            },
-            status_code=401,
-        )
-    if not int(student["is_active"]):
-        return JSONResponse(
-            {
-                "detail": "Your student account is marked as having left the institute. Contact the administrator."
-            },
-            status_code=403,
-        )
-
-    state_payload = _build_student_session_state(db, student)
-    resp = JSONResponse(state_payload)
-    set_session_cookie(
-        resp,
-        STUDENT_COOKIE_NAME,
-        {"student_id": student["student_id"]},
-        request.app.state.secret_key,
-    )
-    return resp
-
-
-@router.post("/logout")
-def api_logout():
-    resp = JSONResponse({"ok": True})
-    clear_session_cookie(resp, STUDENT_COOKIE_NAME)
-    return resp
 
 
 @router.get("/guidelines")
 def api_guidelines(request: Request, db: sqlite3.Connection = Depends(get_db)):
-    student_id = get_student_id(request)
-    if not student_id:
-        return JSONResponse({"detail": "Not authenticated."}, status_code=401)
-    student = get_student_by_id(db, student_id)
-    if student is None:
-        return JSONResponse({"detail": "Not authenticated."}, status_code=401)
-    if not int(student["is_active"]):
-        return JSONResponse(
-            {"detail": "Your student account is marked as having left the institute."},
-            status_code=403,
-        )
+    student, err = _authenticate_student_or_error(request, db)
+    if err is not None:
+        return err
     cfg = get_exam_config_for_class(db, student["class_name"])
     return {"guidelines": build_guidelines(cfg["question_count"])}
 
@@ -243,17 +215,10 @@ def api_guidelines_accept(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    student_id = get_student_id(request)
-    if not student_id:
-        return JSONResponse({"detail": "Not authenticated."}, status_code=401)
-    student = get_student_by_id(db, student_id)
-    if student is None:
-        return JSONResponse({"detail": "Not authenticated."}, status_code=401)
-    if not int(student["is_active"]):
-        return JSONResponse(
-            {"detail": "Your student account is marked as having left the institute."},
-            status_code=403,
-        )
+    student, err = _authenticate_student_or_error(request, db)
+    if err is not None:
+        return err
+    student_id = student["student_id"]
 
     active = get_active_attempt_for_student(db, student_id)
     if active is not None:
@@ -281,9 +246,10 @@ def api_save_answer(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    student_id = get_student_id(request)
-    if not student_id:
-        return JSONResponse({"ok": False, "detail": "Not authenticated."}, status_code=401)
+    student, err = _authenticate_student_or_error(request, db)
+    if err is not None:
+        return err
+    student_id = student["student_id"]
 
     attempt = get_attempt_for_student(db, student_id)
     if attempt is None:
@@ -324,9 +290,10 @@ def api_record_violation(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    student_id = get_student_id(request)
-    if not student_id:
-        return JSONResponse({"ok": False, "detail": "Not authenticated."}, status_code=401)
+    student, err = _authenticate_student_or_error(request, db)
+    if err is not None:
+        return err
+    student_id = student["student_id"]
 
     attempt = get_attempt_for_student(db, student_id)
     if attempt is None:
@@ -355,9 +322,10 @@ def api_record_violation(
 
 @router.get("/exam/status")
 def api_exam_status(request: Request, db: sqlite3.Connection = Depends(get_db)):
-    student_id = get_student_id(request)
-    if not student_id:
-        return JSONResponse({"ok": False, "detail": "Not authenticated."}, status_code=401)
+    student, err = _authenticate_student_or_error(request, db)
+    if err is not None:
+        return err
+    student_id = student["student_id"]
 
     attempt = sync_attempt_expiry(db, get_attempt_for_student(db, student_id))
     if attempt is None:
@@ -384,9 +352,10 @@ def api_submit_exam(
     request: Request,
     db: sqlite3.Connection = Depends(get_db),
 ):
-    student_id = get_student_id(request)
-    if not student_id:
-        return JSONResponse({"ok": False, "detail": "Not authenticated."}, status_code=401)
+    student, err = _authenticate_student_or_error(request, db)
+    if err is not None:
+        return err
+    student_id = student["student_id"]
 
     attempt = get_active_attempt_for_student(db, student_id)
     if attempt is None:
@@ -416,9 +385,10 @@ def api_result(
     db: sqlite3.Connection = Depends(get_db),
     attempt_id: Optional[int] = None,
 ):
-    student_id = get_student_id(request)
-    if not student_id:
-        return JSONResponse({"detail": "Not authenticated."}, status_code=401)
+    student, err = _authenticate_student_or_error(request, db)
+    if err is not None:
+        return err
+    student_id = student["student_id"]
 
     summary = build_result_summary(db, student_id, attempt_id=attempt_id)
     if summary is None:
@@ -436,9 +406,10 @@ def api_download_result_pdf(
     db: sqlite3.Connection = Depends(get_db),
     attempt_id: Optional[int] = None,
 ):
-    student_id = get_student_id(request)
-    if not student_id:
-        return JSONResponse({"detail": "Not authenticated."}, status_code=401)
+    student, err = _authenticate_student_or_error(request, db)
+    if err is not None:
+        return err
+    student_id = student["student_id"]
 
     summary = build_result_summary(db, student_id, attempt_id=attempt_id)
     if summary is None:
