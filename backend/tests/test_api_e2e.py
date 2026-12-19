@@ -1,6 +1,10 @@
 import io
 import os
 import sys
+import time
+from types import SimpleNamespace
+from cryptography.hazmat.primitives.asymmetric import ec
+import jwt
 import openpyxl
 import pytest
 from fastapi.testclient import TestClient
@@ -11,15 +15,41 @@ if BACKEND_DIR not in sys.path:
 
 from app import create_app
 
+TEST_SUPABASE_URL = "https://e2e-project.supabase.co"
+_EC_PRIVATE_KEY = ec.generate_private_key(ec.SECP256R1())
+_EC_PUBLIC_KEY = _EC_PRIVATE_KEY.public_key()
+
+
+class _FakeJwksClient:
+    def get_signing_key_from_jwt(self, _token: str):
+        return SimpleNamespace(key=_EC_PUBLIC_KEY)
+
+
+def _sign_es256_jwt(sub: str, role: str, student_id: str = None, email: str = "") -> str:
+    now = int(time.time())
+    app_meta = {"role": role}
+    if student_id:
+        app_meta["student_id"] = student_id
+    payload = {
+        "sub": sub,
+        "aud": "authenticated",
+        "iss": f"{TEST_SUPABASE_URL}/auth/v1",
+        "iat": now,
+        "exp": now + 3600,
+        "email": email,
+        "app_metadata": app_meta,
+    }
+    return jwt.encode(payload, _EC_PRIVATE_KEY, algorithm="ES256", headers={"kid": "test-kid-1"})
+
 
 @pytest.fixture()
 def client(tmp_path):
     db_file = str(tmp_path / "e2e_exam.db")
     application = create_app(
         db_path=db_file,
-        admin_passcode="secret-admin",
-        secret_key="e2e-secret",
         seed_data=True,
+        supabase_url=TEST_SUPABASE_URL,
+        supabase_jwks_client=_FakeJwksClient(),
     )
     with TestClient(application) as c:
         yield c
@@ -44,14 +74,32 @@ def _sample_excel_bytes() -> bytes:
 
 
 def test_http_student_and_admin_e2e(client: TestClient):
-    r_admin = client.post("/api/admin/login", json={"passcode": "secret-admin"})
-    assert r_admin.status_code == 200
+    admin_headers = {
+        "Authorization": f"Bearer {_sign_es256_jwt('admin-1', 'admin', email='admin@example.com')}"
+    }
+    student_headers = {
+        "Authorization": f"Bearer {_sign_es256_jwt('stu-108', 'student', student_id='STU108', email='stu108@example.com')}"
+    }
 
-    r_tpl = client.get("/api/admin/questions/template.xlsx")
+    # Unauthenticated requests to protected routes are blocked (401)
+    assert client.get("/api/admin/dashboard").status_code == 401
+    assert client.post("/api/guidelines/accept", json={"accepted": True}).status_code == 401
+
+    # Student token cannot access admin endpoints (403)
+    assert client.get("/api/admin/dashboard", headers=student_headers).status_code == 403
+    assert client.get("/api/admin/session", headers=student_headers).status_code == 403
+
+    # Admin token cannot access student exam endpoints (403)
+    assert client.get("/api/session", headers=admin_headers).status_code == 403
+
+    assert client.get("/api/admin/session", headers=admin_headers).json()["authenticated"] is True
+
+    r_tpl = client.get("/api/admin/questions/template.xlsx", headers=admin_headers)
     assert r_tpl.status_code == 200
 
     r_up = client.post(
         "/api/admin/questions/upload",
+        headers=admin_headers,
         files={"file": ("q.xlsx", _sample_excel_bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
         data={"replace_existing": "false"},
     )
@@ -60,35 +108,39 @@ def test_http_student_and_admin_e2e(client: TestClient):
 
     r_cfg = client.put(
         "/api/admin/exam-config",
+        headers=admin_headers,
         json={"class_name": "Class 5", "chapters": ["Ch. 1", "Ch. 2"], "sub_topics": [], "question_count": 8},
     )
     assert r_cfg.status_code == 200
 
-    r_assign = client.put("/api/admin/students/STU108/exam", json={"exam_enabled": True})
+    r_assign = client.put(
+        "/api/admin/students/STU108/exam",
+        headers=admin_headers,
+        json={"exam_enabled": True},
+    )
     assert r_assign.status_code == 200
 
-    r_login = client.post(
-        "/api/login", json={"student_id": "STU108", "dob": "2015-02-25"}
-    )
-    assert r_login.status_code == 200
-    assert r_login.json()["state"] == "pending"
-    assert r_login.json()["question_count"] == 8
+    r_sess = client.get("/api/session", headers=student_headers)
+    assert r_sess.status_code == 200
+    assert r_sess.json()["state"] == "pending"
+    assert r_sess.json()["question_count"] == 8
 
-    r_start = client.post("/api/guidelines/accept", json={"accepted": True})
+    r_start = client.post("/api/guidelines/accept", headers=student_headers, json={"accepted": True})
     assert r_start.status_code == 200
     questions = r_start.json()["questions"]
     assert len(questions) == 8
 
     r_ans = client.post(
         "/api/exam/answer",
+        headers=student_headers,
         json={"question_id": questions[0]["question_id"], "selected_option": "B"},
     )
     assert r_ans.status_code == 200
 
-    r_sub = client.post("/api/exam/submit", json={"reason": "manual"})
+    r_sub = client.post("/api/exam/submit", headers=student_headers, json={"reason": "manual"})
     assert r_sub.status_code == 200
     assert r_sub.json()["result"]["score"] == 1
 
-    r_pdf = client.get("/api/result/pdf")
+    r_pdf = client.get("/api/result/pdf", headers=student_headers)
     assert r_pdf.status_code == 200
     assert r_pdf.content.startswith(b"%PDF-")

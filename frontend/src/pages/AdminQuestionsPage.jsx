@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Layout from "../components/Layout";
 import AdminNav from "../components/AdminNav";
-import { adminApi } from "../api";
+import { adminApi, downloadAuthenticatedFile } from "../api";
 import { extractSortedClasses } from "../utils/classSort";
 
-function UploadedQuestionCard({ question, onSave, onDelete }) {
+function UploadedQuestionCard({ question, displayNumber, onSave, onDelete }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({
@@ -39,7 +39,7 @@ function UploadedQuestionCard({ question, onSave, onDelete }) {
   async function handleSubmit(e) {
     e.preventDefault();
     setSaving(true);
-    const ok = await onSave(question.id, form);
+    const ok = await onSave(question.id, form, displayNumber);
     setSaving(false);
     if (ok) setEditing(false);
   }
@@ -56,7 +56,7 @@ function UploadedQuestionCard({ question, onSave, onDelete }) {
               marginBottom: "0.75rem",
             }}
           >
-            <strong>Editing Question #{question.id}</strong>
+            <strong>Editing Question #{displayNumber}</strong>
             <button
               type="button"
               className="btn btn-outline btn-sm"
@@ -210,7 +210,7 @@ function UploadedQuestionCard({ question, onSave, onDelete }) {
         }}
       >
         <strong>
-          #{question.id} · {question.class_name}
+          #{displayNumber} · {question.class_name}
           {question.chapter ? ` · ${question.chapter}` : ""}
           {question.sub_topic ? ` · ${question.sub_topic}` : ""}
         </strong>
@@ -227,7 +227,7 @@ function UploadedQuestionCard({ question, onSave, onDelete }) {
           <button
             type="button"
             className="btn btn-danger btn-sm"
-            onClick={() => onDelete(question.id)}
+            onClick={() => onDelete(question.id, displayNumber)}
           >
             Delete
           </button>
@@ -306,12 +306,12 @@ export default function AdminQuestionsPage({ examTitle, onLogout, onUnauthorized
     }
   }
 
-  async function handleSaveEdit(id, payload) {
+  async function handleSaveEdit(id, payload, displayNumber) {
     setError("");
     setMsg("");
     try {
       await adminApi.updateQuestion(id, payload);
-      setMsg(`Question #${id} updated.`);
+      setMsg(`Question #${displayNumber} updated.`);
       await loadQuestions();
       return true;
     } catch (err) {
@@ -337,13 +337,13 @@ export default function AdminQuestionsPage({ examTitle, onLogout, onUnauthorized
     }
   }
 
-  async function handleDelete(id) {
-    if (!window.confirm(`Delete Question #${id}?`)) return;
+  async function handleDelete(id, displayNumber) {
+    if (!window.confirm(`Delete Question #${displayNumber}?`)) return;
     setError("");
     setMsg("");
     try {
       await adminApi.deleteQuestion(id);
-      setMsg(`Question #${id} deleted.`);
+      setMsg(`Question #${displayNumber} deleted.`);
       loadQuestions();
     } catch (err) {
       setError(err.message);
@@ -415,12 +415,18 @@ export default function AdminQuestionsPage({ examTitle, onLogout, onUnauthorized
             </p>
           </div>
           <div className="actions-row">
-            <a
-              href="/api/admin/questions/template.xlsx"
+            <button
+              type="button"
               className="btn btn-outline"
+              onClick={() =>
+                downloadAuthenticatedFile(
+                  "/api/admin/questions/template.xlsx",
+                  "question_bank_template.xlsx"
+                ).catch((err) => setError(err.message))
+              }
             >
               Download Excel Template
-            </a>
+            </button>
             {questions.length > 0 && (
               <button
                 type="button"
@@ -561,10 +567,11 @@ export default function AdminQuestionsPage({ examTitle, onLogout, onUnauthorized
             questions sheet.
           </p>
         ) : (
-          visibleQuestions.map((q) => (
+          visibleQuestions.map((q, idx) => (
             <UploadedQuestionCard
               key={q.id}
               question={q}
+              displayNumber={idx + 1}
               onSave={handleSaveEdit}
               onDelete={handleDelete}
             />

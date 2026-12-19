@@ -1,6 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import Layout from "../components/Layout";
+import { downloadAuthenticatedFile } from "../api";
 
 export default function PendingPage({ session, onLogout }) {
   const {
@@ -129,12 +130,18 @@ export default function PendingPage({ session, onLogout }) {
                     <td>{p.percentage_display}</td>
                     <td>{p.end_time_display}</td>
                     <td>
-                      <a
-                        href={`/api/result/pdf?attempt_id=${p.attempt_id}`}
+                      <button
+                        type="button"
                         className="btn btn-outline btn-sm"
+                        onClick={() =>
+                          downloadAuthenticatedFile(
+                            `/api/result/pdf?attempt_id=${p.attempt_id}`,
+                            `exam_result_attempt${p.attempt_number}.pdf`
+                          )
+                        }
                       >
                         Download PDF
-                      </a>
+                      </button>
                     </td>
                   </tr>
                 ))}

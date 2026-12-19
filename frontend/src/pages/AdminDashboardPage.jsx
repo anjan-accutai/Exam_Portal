@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link } from "react-router-dom";
 import Layout from "../components/Layout";
 import AdminNav from "../components/AdminNav";
-import { adminApi } from "../api";
+import { adminApi, downloadAuthenticatedFile } from "../api";
 import { extractSortedClasses } from "../utils/classSort";
 import { matchesNameOrId } from "../utils/studentSearch";
 
@@ -356,9 +356,13 @@ export default function AdminDashboardPage({ examTitle, onLogout, onUnauthorized
             </p>
           </div>
           <div className="actions-row">
-            <a href={csvUrl} className="btn btn-primary">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => downloadAuthenticatedFile(csvUrl, "exam_results.csv").catch((err) => setError(err.message))}
+            >
               Export Results CSV
-            </a>
+            </button>
             <Link to="/admin/exams" className="btn btn-outline">
               Configure Exams
             </Link>
@@ -671,18 +675,30 @@ export default function AdminDashboardPage({ examTitle, onLogout, onUnauthorized
                                 </span>
                                 {att.status === "submitted" && (
                                   <div className="actions-row" style={{ gap: "0.4rem" }}>
-                                    <a
-                                      href={`/api/admin/attempts/${att.attempt_id}/paper.pdf`}
+                                    <button
+                                      type="button"
                                       className="btn btn-primary btn-sm"
+                                      onClick={() =>
+                                        downloadAuthenticatedFile(
+                                          `/api/admin/attempts/${att.attempt_id}/paper.pdf`,
+                                          `exam_paper_${att.attempt_id}.pdf`
+                                        ).catch((err) => setError(err.message))
+                                      }
                                     >
                                       Download Paper PDF
-                                    </a>
-                                    <a
-                                      href={`/api/admin/attempts/${att.attempt_id}/pdf`}
+                                    </button>
+                                    <button
+                                      type="button"
                                       className="btn btn-outline btn-sm"
+                                      onClick={() =>
+                                        downloadAuthenticatedFile(
+                                          `/api/admin/attempts/${att.attempt_id}/pdf`,
+                                          `exam_result_${att.attempt_id}.pdf`
+                                        ).catch((err) => setError(err.message))
+                                      }
                                     >
                                       Result PDF
-                                    </a>
+                                    </button>
                                   </div>
                                 )}
                               </div>

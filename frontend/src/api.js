@@ -1,11 +1,20 @@
+import { supabase } from "./lib/supabase";
+
+async function getAuthHeaders() {
+  if (!supabase) return {};
+  const { data } = await supabase.auth.getSession();
+  const token = data?.session?.access_token;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 async function requestJson(url, options = {}) {
   const isFormData = options.body instanceof FormData;
+  const authHeaders = await getAuthHeaders();
   const headers = isFormData
-    ? { ...(options.headers || {}) }
-    : { "Content-Type": "application/json", ...(options.headers || {}) };
+    ? { ...authHeaders, ...(options.headers || {}) }
+    : { "Content-Type": "application/json", ...authHeaders, ...(options.headers || {}) };
 
   const response = await fetch(url, {
-    credentials: "include",
     ...options,
     headers,
   });
@@ -28,14 +37,42 @@ async function requestJson(url, options = {}) {
   return data;
 }
 
+export async function downloadAuthenticatedFile(url, fallbackFilename = "download") {
+  const authHeaders = await getAuthHeaders();
+  const response = await fetch(url, {
+    method: "GET",
+    headers: authHeaders,
+  });
+
+  if (!response.ok) {
+    let detail = `Download failed (${response.status})`;
+    const contentType = response.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      const data = await response.json();
+      detail = (data && (data.detail || data.message)) || detail;
+    }
+    const err = new Error(detail);
+    err.status = response.status;
+    throw err;
+  }
+
+  const blob = await response.blob();
+  const disposition = response.headers.get("content-disposition") || "";
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const filename = match ? match[1] : fallbackFilename;
+
+  const blobUrl = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = blobUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(blobUrl);
+}
+
 export const studentApi = {
   getSession: () => requestJson("/api/session", { method: "GET" }),
-  login: (studentId, dob) =>
-    requestJson("/api/login", {
-      method: "POST",
-      body: JSON.stringify({ student_id: studentId, dob }),
-    }),
-  logout: () => requestJson("/api/logout", { method: "POST" }),
   acceptGuidelines: (accepted) =>
     requestJson("/api/guidelines/accept", {
       method: "POST",
@@ -66,12 +103,6 @@ export const studentApi = {
 
 export const adminApi = {
   getSession: () => requestJson("/api/admin/session", { method: "GET" }),
-  login: (passcode) =>
-    requestJson("/api/admin/login", {
-      method: "POST",
-      body: JSON.stringify({ passcode }),
-    }),
-  logout: () => requestJson("/api/admin/logout", { method: "POST" }),
   getDashboard: () => requestJson("/api/admin/dashboard", { method: "GET" }),
   getAttemptDetail: (attemptId) =>
     requestJson(`/api/admin/attempts/${attemptId}`, { method: "GET" }),
