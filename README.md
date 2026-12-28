@@ -2,7 +2,7 @@
 
 A full-screen web and Windows desktop timed Multiple-Choice Question (MCQ) Exam Portal with separated **`frontend/` (React + Vite)** and **`backend/` (FastAPI + Uvicorn + SQLite/PostgreSQL + ReportLab + OpenPyXL)** folders.
 
-**Current Version:** `2.0.1` (`frontend/package.json` & `packaging/installer.iss`)  
+**Current Version:** `2.0.2` (`frontend/package.json` & `packaging/installer.iss`)  
 **Repository:** https://github.com/anjan-accutai/Exam_Portal
 
 ## Features
@@ -68,7 +68,7 @@ Exam portal/
 │   ├── AccutaiExamPortal.spec   # PyInstaller spec
 │   ├── accutai.ico              # Desktop icon
 │   ├── build_exe.ps1            # Build script for standalone .exe
-│   └── installer.iss            # Inno Setup installer script (v2.0.1)
+│   └── installer.iss            # Inno Setup installer script (v2.0.2)
 └── supabase/
     └── setup_auth_roles.sql     # Optional helper to assign role in auth.users.raw_app_meta_data
 ```
