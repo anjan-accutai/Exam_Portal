@@ -1,21 +1,25 @@
 # Accutai Exam Portal
 
-A web and Windows desktop timed Multiple-Choice Question (MCQ) Exam Portal with separated **`frontend/` (React + Vite + Supabase JS)** and **`backend/` (FastAPI + Uvicorn + SQLite/PostgreSQL + ReportLab + OpenPyXL)** folders.
+A full-screen web and Windows desktop timed Multiple-Choice Question (MCQ) Exam Portal with separated **`frontend/` (React + Vite)** and **`backend/` (FastAPI + Uvicorn + SQLite/PostgreSQL + ReportLab + OpenPyXL)** folders.
+
+**Current Version:** `2.0.0` (`frontend/package.json` & `packaging/installer.iss`)  
+**Repository:** https://github.com/anjan-accutai/Exam_Portal
 
 ## Features
 
+- **Full-Screen Responsive Layout:** Edge-to-edge full-screen UI across Student, Exam HUD, and Admin views on desktop and mobile (`frontend/src/styles/app.css`).
 - **Student Portal (`/`)**
-  - Sign in with **Supabase Auth (Email & Password)** (`role: "student"` in `app_metadata`).
+  - Sign in with **Student ID (`1050xxxxxx`)** and **Password** (8-digit DOB `DDMMYYYY` with no spaces, `/`, or `.`, masked with Show/Hide toggle; backed by signed HTTP-only `exam_student_session` cookie, with optional Supabase Bearer JWT support).
   - Mandatory guidelines acknowledgment before starting each assigned exam.
   - Server-authoritative **20-minute** countdown timer that persists across page reloads.
-  - Instant answer auto-save, random per-student question sampling from the configured topic pool, and **3-strike tab-switch detection** (2 warnings, automatic submission on the 3rd switch).
+  - Instant answer auto-save, random per-student board-filtered question sampling from the configured topic pool, and **3-strike tab-switch detection** (2 warnings, automatic submission on the 3rd switch).
   - **Multi-exam history:** Students can take multiple assigned exams over time and view/download PDFs of past attempts anytime.
 - **Admin Portal (`/admin`)**
-  - Sign in with a **Supabase Auth Admin account** (`role: "admin"` in `app_metadata`).
+  - Sign in with shared **Admin Passcode** (default `admin123`, via signed HTTP-only `exam_admin_session` cookie, or optional Supabase Bearer JWT with `role: "admin"` in `app_metadata`).
   - **Results Dashboard (`/admin`):** Filter current and historical exam attempts by Class, Exam Name, Institute Status, or Student ID/Name; inspect question-by-question breakdowns, download per-attempt Result PDFs, export filtered CSV reports, review tab-switch violation logs, and toggle each student's **Studying / Left Institute** status.
-  - **Manage Students (`/admin/students`):** Register students with 6 required fields (**Name**, **Email**, **Phone Number**, **DOB**, **Class**, **Board**) and auto-generated unique **Student IDs** (`1050xxxxxx`); filter by Class or Institute Status and toggle **Studying / Left Institute** (students marked as Left Institute cannot access exams, while historical results remain preserved).
-  - **Configure & Assign Exams (`/admin/exams`):** Set Exam Name, multi-select Chapters & Sub-topics, and question count per class; assign or unassign exams for students in the selected class.
-  - **Question Bank (`/admin/questions`):** Download the 9-column Excel template (`Class`, `Chapter`, `Sub Topic`, `Question`, `Option A`, `Option B`, `Option C`, `Option D`, `Correct Answer`), bulk-upload MCQs via `.xlsx` (rows with blank required fields are skipped/validated), edit individual questions, or clear the bank.
+  - **Manage Students (`/admin/students`):** Register students with 6 required fields (**Name**, **Email**, **Phone Number**, **DOB**, **Class**, **Board** — `ICSE` or `CBSE`) and auto-generated unique **Student IDs** (`1050xxxxxx`); filter by Class or Institute Status and toggle **Studying / Left Institute** (students marked as Left Institute cannot access exams, while historical results remain preserved).
+  - **Configure & Assign Exams (`/admin/exams`):** Set Exam Name, multi-select Chapters & Sub-topics, and question count per class; enforce **ICSE / CBSE board isolation** so ICSE students only receive ICSE questions and CBSE students only receive CBSE questions.
+  - **Question Bank (`/admin/questions`):** Download the **10-column** Excel template (`Class`, `Board`, `Chapter`, `Sub Topic`, `Question`, `Option A`, `Option B`, `Option C`, `Option D`, `Correct Answer`) with `ICSE`/`CBSE` validation, bulk-upload MCQs via `.xlsx` (rows with blank required fields or invalid boards are skipped/validated), edit individual questions, or clear the bank.
 - **Windows Desktop Packaging (`packaging/`):** Bundle the React UI and FastAPI backend into a standalone Windows executable (`AccutaiExamPortal.exe`) and installer (`AccutaiExamPortal_Setup.exe`).
 
 ## Project Structure
@@ -25,26 +29,26 @@ Exam portal/
 ├── .gitignore
 ├── README.md
 ├── backend/
-│   ├── .env.example             # Backend Supabase JWT / DB config template
+│   ├── .env.example             # Optional backend Supabase JWT / DB config template
 │   ├── app.py                   # FastAPI app factory, CORS, SPA static serving
-│   ├── auth.py                  # Supabase JWT verification (JWKS / HS256) & app_metadata role checks
+│   ├── auth.py                  # Signed HTTP-only cookies & optional Supabase JWT verification
 │   ├── config.py                # Defaults, 20m duration, 3-violation limit, .env loader
 │   ├── db.py                    # SQLite / PostgreSQL (psycopg) schema & migrations
 │   ├── desktop_launcher.py      # Windows desktop launcher wrapper
 │   ├── seed.py                  # Optional sample student seeder (disabled by default)
 │   ├── requirements.txt
 │   ├── routes/
-│   │   ├── student.py           # /api/* student session, exam, results & PDF
+│   │   ├── student.py           # /api/* student login/logout, session, exam, results & PDF
 │   │   └── admin.py             # /api/admin/* dashboard, CSV, students, exams, questions
 │   ├── services/
-│   │   ├── exam_service.py      # Timer, random topic sampling, scoring, multi-attempt history
-│   │   ├── excel_service.py     # 9-column .xlsx template generator & strict parser
+│   │   ├── exam_service.py      # Timer, random board-filtered sampling, scoring, history
+│   │   ├── excel_service.py     # 10-column .xlsx template generator & strict parser
 │   │   └── pdf_service.py       # ReportLab Result PDF generator
 │   └── tests/
 │       ├── test_exam_services.py
 │       └── test_api_e2e.py
 ├── frontend/
-│   ├── .env.example             # Frontend VITE_SUPABASE_* config template
+│   ├── .env.example             # Optional frontend VITE_SUPABASE_* config template
 │   ├── index.html
 │   ├── package.json
 │   ├── package-lock.json
@@ -52,32 +56,29 @@ Exam portal/
 │   ├── public/
 │   │   └── accutai-logo.png
 │   └── src/
-│       ├── App.jsx              # React Router + auth-guarded session state
-│       ├── api.js               # Fetch client with Supabase Bearer JWT headers
+│       ├── App.jsx              # React Router + cookie/JWT session state
+│       ├── api.js               # Fetch client for /api/* and /api/admin/*
 │       ├── components/          # Layout, AdminNav, ProtectedRoute
-│       ├── context/             # AuthContext (Supabase Auth session & claims)
+│       ├── context/             # AuthContext (optional Supabase Auth session)
 │       ├── lib/                 # supabase.js client initialization
 │       ├── pages/               # Student & Admin pages
-│       ├── styles/app.css
+│       ├── styles/app.css       # Full-screen responsive styling
 │       └── utils/               # classSort.js, studentSearch.js
 ├── packaging/
 │   ├── AccutaiExamPortal.spec   # PyInstaller spec
 │   ├── accutai.ico              # Desktop icon
 │   ├── build_exe.ps1            # Build script for standalone .exe
-│   └── installer.iss            # Inno Setup installer script
+│   └── installer.iss            # Inno Setup installer script (v2.0.0)
 └── supabase/
-    └── setup_auth_roles.sql     # Assigns role ('admin'/'student') in auth.users.raw_app_meta_data
+    └── setup_auth_roles.sql     # Optional helper to assign role in auth.users.raw_app_meta_data
 ```
 
-## Configuration & Supabase Auth Setup
+## Configuration & Optional Supabase Setup
 
-1. **Backend env (`backend/.env`):** Copy `backend/.env.example` to `backend/.env` and set:
-   - `SUPABASE_URL=https://<your-project-ref>.supabase.co` (for asymmetric JWKS verification) or `SUPABASE_JWT_SECRET` (for legacy HS256).
-   - Optional: `EXAM_PORTAL_DB_URL` (PostgreSQL DSN) or `EXAM_PORTAL_DB_PATH` (defaults to `backend/exam_portal.db`).
-2. **Frontend env (`frontend/.env.local`):** Copy `frontend/.env.example` to `frontend/.env.local` and set:
-   - `VITE_SUPABASE_URL`
-   - `VITE_SUPABASE_PUBLISHABLE_KEY`
-3. **Supabase Auth roles:** Create users in Supabase Authentication and set `raw_app_meta_data` roles using `supabase/setup_auth_roles.sql` (`{"role": "admin"}` or `{"role": "student", "student_id": "..."}`).
+- **Works out of the box locally** using signed HTTP-only cookies, SQLite (`backend/exam_portal.db`), and default admin passcode `admin123` (`EXAM_PORTAL_ADMIN_PASSCODE`).
+- **Optional `.env` setup:**
+  1. Copy `backend/.env.example` to `backend/.env` to set `SUPABASE_URL` / `SUPABASE_JWT_SECRET`, `EXAM_PORTAL_DB_URL` (PostgreSQL DSN), or `EXAM_PORTAL_DB_PATH`.
+  2. Copy `frontend/.env.example` to `frontend/.env.local` if using Supabase Auth JWT tokens (`supabase/setup_auth_roles.sql`).
 
 ## Running in Development (Two Terminals)
 
@@ -117,6 +118,6 @@ Produces `dist\AccutaiExamPortal.exe` (and optionally compile `packaging\install
 
 ```powershell
 python -m pytest backend/tests/test_exam_services.py -v
-# Full HTTP TestClient suite:
+# Full backend + HTTP TestClient suite (19 tests):
 python -m pytest backend/tests -v
 ```
