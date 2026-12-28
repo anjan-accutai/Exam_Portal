@@ -22,6 +22,7 @@ from config import Config
 from db import DB_INTEGRITY_ERRORS, get_db, reset_questions_sequence_if_empty
 from services.exam_service import (
     REASON_LABELS,
+    backfill_submitted_results_json,
     build_result_summary,
     build_result_summary_by_attempt_id,
     build_student_exam_history,
@@ -1064,10 +1065,8 @@ def api_admin_upload_questions_excel(
     try:
         db.execute("BEGIN IMMEDIATE;")
         if replace_existing:
-            db.execute("UPDATE questions SET is_active = 0")
-            db.execute(
-                "DELETE FROM questions WHERE id NOT IN (SELECT DISTINCT question_id FROM answers)"
-            )
+            backfill_submitted_results_json(db)
+            db.execute("DELETE FROM questions")
             _reset_questions_sequence_if_empty(db)
 
         existing_max = db.execute(
@@ -1125,17 +1124,14 @@ def api_admin_delete_all_questions(
     if auth_err is not None:
         return auth_err
 
-    db.execute("UPDATE questions SET is_active = 0")
-    deleted = db.execute(
-        "DELETE FROM questions WHERE id NOT IN (SELECT DISTINCT question_id FROM answers)"
-    ).rowcount
+    backfill_submitted_results_json(db)
+    deleted = db.execute("DELETE FROM questions").rowcount
     _reset_questions_sequence_if_empty(db)
     db.commit()
-    remaining_inactive = db.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
     return {
         "ok": True,
         "deleted": deleted,
-        "deactivated_referenced": remaining_inactive,
+        "deactivated_referenced": 0,
     }
 
 
@@ -1215,15 +1211,8 @@ def api_admin_delete_question(
     if auth_err is not None:
         return auth_err
 
-    try:
-        db.execute("DELETE FROM questions WHERE id = ?", (question_id,))
-        _reset_questions_sequence_if_empty(db)
-        db.commit()
-    except DB_INTEGRITY_ERRORS:
-        return JSONResponse(
-            {
-                "detail": "Cannot delete a question used in past attempts."
-            },
-            status_code=409,
-        )
+    backfill_submitted_results_json(db)
+    db.execute("DELETE FROM questions WHERE id = ?", (question_id,))
+    _reset_questions_sequence_if_empty(db)
+    db.commit()
     return {"ok": True}

@@ -177,6 +177,21 @@ def finalize_attempt(
         "UPDATE students SET exam_enabled = 0 WHERE student_id = ?",
         (attempt["student_id"],),
     )
+
+    attempt_row = db.execute(
+        "SELECT * FROM exam_attempts WHERE id = ?", (attempt_id,)
+    ).fetchone()
+    student_row = get_student_by_id(db, attempt["student_id"])
+    if attempt_row is not None and student_row is not None:
+        result_payload = _build_summary_from_answers(
+            db, student_row, attempt_row, include_paper=True
+        )
+        db.execute(
+            "UPDATE exam_attempts SET result_json = ? WHERE id = ?",
+            (json.dumps(result_payload), attempt_id),
+        )
+        db.execute("DELETE FROM answers WHERE attempt_id = ?", (attempt_id,))
+
     db.commit()
 
     return db.execute(
@@ -585,7 +600,7 @@ def _option_text_for(ans_row: sqlite3.Row, option_letter: Optional[str]) -> str:
     return f"{option_letter}. {text}"
 
 
-def _build_summary_from_rows(
+def _build_summary_from_answers(
     db: sqlite3.Connection,
     student: sqlite3.Row,
     attempt: sqlite3.Row,
@@ -667,6 +682,58 @@ def _build_summary_from_rows(
         "skipped_count": skipped_count,
         "questions": question_rows,
     }
+
+
+def backfill_submitted_results_json(db: Any) -> int:
+    """Persist canonical JSON results and prune per-question answer rows for any legacy submitted attempts."""
+    rows = db.execute(
+        """
+        SELECT * FROM exam_attempts
+        WHERE status = 'submitted' AND (result_json IS NULL OR result_json = '')
+        """
+    ).fetchall()
+    updated = 0
+    for attempt in rows:
+        student = get_student_by_id(db, attempt["student_id"])
+        if student is None:
+            continue
+        summary = _build_summary_from_answers(db, student, attempt, include_paper=True)
+        db.execute(
+            "UPDATE exam_attempts SET result_json = ? WHERE id = ?",
+            (json.dumps(summary), attempt["id"]),
+        )
+        db.execute("DELETE FROM answers WHERE attempt_id = ?", (attempt["id"],))
+        updated += 1
+    return updated
+
+
+def _build_summary_from_rows(
+    db: sqlite3.Connection,
+    student: sqlite3.Row,
+    attempt: sqlite3.Row,
+    include_paper: bool = False,
+) -> Dict[str, Any]:
+    raw_json = attempt["result_json"] if "result_json" in attempt.keys() else None
+    if raw_json:
+        stored = json.loads(raw_json) if isinstance(raw_json, str) else dict(raw_json)
+        stored["student_name"] = student["name"]
+        stored["email"] = student["email"]
+        stored["phone"] = student["phone"]
+        stored["class_name"] = student["class_name"]
+        stored["board"] = student["board"]
+        if not include_paper:
+            stored["questions"] = [
+                {
+                    "question_order": q.get("question_order"),
+                    "question_text": q.get("question_text"),
+                    "selected_option": q.get("selected_option"),
+                    "selected_answer_display": q.get("selected_answer_display"),
+                    "outcome": q.get("outcome"),
+                }
+                for q in stored.get("questions", [])
+            ]
+        return stored
+    return _build_summary_from_answers(db, student, attempt, include_paper=include_paper)
 
 
 def build_result_summary(

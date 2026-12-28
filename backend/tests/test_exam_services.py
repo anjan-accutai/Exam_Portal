@@ -486,9 +486,17 @@ def test_admin_auth_csv_students_and_excel_upload(db_conn):
     first_qid = start_state["questions"][0]["question_id"]
     api_submit_exam(SubmitPayload(reason="manual"), stu_req, db_conn)
 
-    # Referenced question cannot be deleted
+    # Submitted result is persisted in exam_attempts.result_json and questions can be fully deleted
+    attempt_row = db_conn.execute(
+        "SELECT id, result_json FROM exam_attempts WHERE student_id = 'STU599' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert attempt_row is not None and attempt_row["result_json"]
+    parsed_res = json.loads(attempt_row["result_json"])
+    assert len(parsed_res["questions"]) >= 1
+    assert parsed_res["questions"][0]["correct_option"] in ("A", "B", "C", "D")
+
     del_used = api_admin_delete_question(first_qid, admin_req, db_conn)
-    assert del_used.status_code == 409
+    assert (del_used if isinstance(del_used, dict) else {}).get("ok") is True
 
     # CSV export includes Class filter and attempt columns
     csv_c5 = api_export_results_csv(admin_req, db_conn, class_name="Class 5")
@@ -505,9 +513,19 @@ def test_admin_auth_csv_students_and_excel_upload(db_conn):
     stu599_row = next(r for r in c5_rows[1:] if r[2] == "STU599")
     assert stu599_row[5] == "Submitted"
 
+    # Clearing ALL questions deletes every row while keeping JSON results & Result/Paper PDFs intact
+    clear_resp = api_admin_delete_all_questions(admin_req, db_conn)
+    assert clear_resp["ok"] is True
+    assert clear_resp["deactivated_referenced"] == 0
+    assert db_conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 0
+
     pdf_resp = api_admin_download_student_pdf("STU599", admin_req, db_conn)
     assert pdf_resp.media_type == "application/pdf"
     assert pdf_resp.body.startswith(b"%PDF-")
+
+    paper_pdf_resp = api_admin_download_attempt_paper_pdf(attempt_row["id"], admin_req, db_conn)
+    assert paper_pdf_resp.media_type == "application/pdf"
+    assert paper_pdf_resp.body.startswith(b"%PDF-")
 
     valid_claims = verify_supabase_jwt(_make_jwt(sub="u1", role="admin"), admin_req)
     assert get_app_role(valid_claims) == "admin"

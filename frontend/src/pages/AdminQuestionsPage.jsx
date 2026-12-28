@@ -339,15 +339,19 @@ export default function AdminQuestionsPage({ examTitle, onLogout, onUnauthorized
   }
 
   async function handleDeleteAll() {
-    if (!window.confirm("Delete all questions from the Question Bank?")) return;
+    if (
+      !window.confirm(
+        "Permanently delete all questions from the Question Bank? Submitted student exam results remain saved in JSON format and downloadable as PDF."
+      )
+    ) {
+      return;
+    }
     setError("");
     setMsg("");
     try {
       const res = await adminApi.deleteAllQuestions();
       setMsg(
-        res.deactivated_referenced > 0
-          ? `Deleted ${res.deleted} unused questions and deactivated ${res.deactivated_referenced} questions referenced by past attempts.`
-          : `Deleted all ${res.deleted} question(s).`
+        `Deleted all ${res.deleted} question(s). Submitted student results remain saved in JSON & PDF.`
       );
       loadQuestions();
     } catch (err) {
