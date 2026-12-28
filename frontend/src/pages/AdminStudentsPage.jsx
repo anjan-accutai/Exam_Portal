@@ -3,9 +3,11 @@ import Layout from "../components/Layout";
 import AdminNav from "../components/AdminNav";
 import { adminApi } from "../api";
 import { extractSortedClasses } from "../utils/classSort";
+import { matchesStudentQuery } from "../utils/studentSearch";
 
 export default function AdminStudentsPage({ examTitle, onLogout, onUnauthorized }) {
   const [students, setStudents] = useState([]);
+  const [searchQuery, setSearchQuery] = useState("");
   const [classFilter, setClassFilter] = useState("ALL");
   const [enrollmentFilter, setEnrollmentFilter] = useState("ALL");
   const [busyStatusId, setBusyStatusId] = useState("");
@@ -98,6 +100,9 @@ export default function AdminStudentsPage({ examTitle, onLogout, onUnauthorized 
 
   const filteredStudents = useMemo(() => {
     return students.filter((s) => {
+      if (!matchesStudentQuery(s, searchQuery)) {
+        return false;
+      }
       if (classFilter !== "ALL" && (s.class_name || "").trim() !== classFilter) {
         return false;
       }
@@ -109,7 +114,7 @@ export default function AdminStudentsPage({ examTitle, onLogout, onUnauthorized 
       }
       return true;
     });
-  }, [students, classFilter, enrollmentFilter]);
+  }, [students, searchQuery, classFilter, enrollmentFilter]);
 
   return (
     <Layout title={examTitle} navLinks={<AdminNav onLogout={onLogout} />}>
@@ -224,7 +229,24 @@ export default function AdminStudentsPage({ examTitle, onLogout, onUnauthorized 
           <h2 style={{ marginBottom: 0 }}>
             Registered Students ({filteredStudents.length})
           </h2>
-          <div className="actions-row" style={{ gap: "0.5rem" }}>
+          <div className="actions-row" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
+            <input
+              type="text"
+              aria-label="Search Students"
+              placeholder="Search name, ID, phone, email"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              style={{ width: "auto", minWidth: "230px" }}
+            />
+            {searchQuery.trim() ? (
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => setSearchQuery("")}
+              >
+                Clear
+              </button>
+            ) : null}
             <select
               aria-label="Filter Students by Class"
               value={classFilter}

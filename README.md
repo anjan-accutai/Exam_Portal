@@ -2,7 +2,7 @@
 
 A full-screen web and Windows desktop timed Multiple-Choice Question (MCQ) Exam Portal with separated **`frontend/` (React + Vite)** and **`backend/` (FastAPI + Uvicorn + SQLite/PostgreSQL + ReportLab + OpenPyXL)** folders.
 
-**Current Version:** `2.0.0` (`frontend/package.json` & `packaging/installer.iss`)  
+**Current Version:** `2.0.1` (`frontend/package.json` & `packaging/installer.iss`)  
 **Repository:** https://github.com/anjan-accutai/Exam_Portal
 
 ## Features
@@ -17,7 +17,7 @@ A full-screen web and Windows desktop timed Multiple-Choice Question (MCQ) Exam 
 - **Admin Portal (`/admin`)**
   - Sign in with shared **Admin Passcode** (default `admin123`, via signed HTTP-only `exam_admin_session` cookie, or optional Supabase Bearer JWT with `role: "admin"` in `app_metadata`).
   - **Results Dashboard (`/admin`):** Filter current and historical exam attempts by Class, Exam Name, Institute Status, or Student ID/Name; inspect question-by-question breakdowns, download per-attempt Result PDFs, export filtered CSV reports, review tab-switch violation logs, and toggle each student's **Studying / Left Institute** status.
-  - **Manage Students (`/admin/students`):** Register students with 6 required fields (**Name**, **Email**, **Phone Number**, **DOB**, **Class**, **Board** — `ICSE` or `CBSE`) and auto-generated unique **Student IDs** (`1050xxxxxx`); filter by Class or Institute Status and toggle **Studying / Left Institute** (students marked as Left Institute cannot access exams, while historical results remain preserved).
+  - **Manage Students (`/admin/students`):** Register students with 6 required fields (**Name**, **Email**, **Phone Number**, **DOB**, **Class**, **Board** — `ICSE` or `CBSE`) and auto-generated unique **Student IDs** (`1050xxxxxx`); search students by name, ID, phone, or email, filter by Class or Institute Status, and toggle **Studying / Left Institute** (students marked as Left Institute cannot access exams, while historical results remain preserved).
   - **Configure & Assign Exams (`/admin/exams`):** Set Exam Name, multi-select Chapters & Sub-topics, and question count per class; enforce **ICSE / CBSE board isolation** so ICSE students only receive ICSE questions and CBSE students only receive CBSE questions.
   - **Question Bank (`/admin/questions`):** Download the **10-column** Excel template (`Class`, `Board`, `Chapter`, `Sub Topic`, `Question`, `Option A`, `Option B`, `Option C`, `Option D`, `Correct Answer`) with `ICSE`/`CBSE` validation, bulk-upload MCQs via `.xlsx` (rows with blank required fields or invalid boards are skipped/validated), edit individual questions, or clear the bank.
 - **Windows Desktop Packaging (`packaging/`):** Bundle the React UI and FastAPI backend into a standalone Windows executable (`AccutaiExamPortal.exe`) and installer (`AccutaiExamPortal_Setup.exe`).
@@ -68,7 +68,7 @@ Exam portal/
 │   ├── AccutaiExamPortal.spec   # PyInstaller spec
 │   ├── accutai.ico              # Desktop icon
 │   ├── build_exe.ps1            # Build script for standalone .exe
-│   └── installer.iss            # Inno Setup installer script (v2.0.0)
+│   └── installer.iss            # Inno Setup installer script (v2.0.1)
 └── supabase/
     └── setup_auth_roles.sql     # Optional helper to assign role in auth.users.raw_app_meta_data
 ```

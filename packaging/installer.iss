@@ -4,7 +4,7 @@
 
 [Setup]
 AppName=Accutai Exam Portal
-AppVersion=2.0.0
+AppVersion=2.0.1
 AppPublisher=Accutai
 DefaultDirName={autopf}\Accutai Exam Portal
 DefaultGroupName=Accutai Exam Portal
