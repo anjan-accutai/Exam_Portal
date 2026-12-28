@@ -192,22 +192,16 @@ export default function AdminStudentsPage({ examTitle, onLogout, onUnauthorized 
             </div>
             <div className="form-group">
               <label htmlFor="s_board">Board</label>
-              <input
-                type="text"
+              <select
                 id="s_board"
-                list="board-suggestions"
                 value={board}
                 onChange={(e) => setBoard(e.target.value)}
-                placeholder="e.g., ICSE"
                 required
-              />
-              <datalist id="board-suggestions">
-                <option value="ICSE" />
-                <option value="CBSE" />
-                <option value="State Board" />
-                <option value="IB" />
-                <option value="IGCSE" />
-              </datalist>
+              >
+                <option value="">Select Board</option>
+                <option value="ICSE">ICSE</option>
+                <option value="CBSE">CBSE</option>
+              </select>
             </div>
           </div>
           <button type="submit" className="btn btn-primary">

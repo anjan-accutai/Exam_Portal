@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from auth import AuthError
 from config import Config, get_frontend_dist_dir
-from db import init_db
+from db import init_db, is_postgres_dsn
 from routes.admin import router as admin_router
 from routes.student import router as student_router
 from seed import seed_if_empty
@@ -41,6 +41,20 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
+        if not application.state.db_path:
+            raise RuntimeError(
+                "Supabase PostgreSQL is required. Set EXAM_PORTAL_DB_URL in backend/.env "
+                "(SQLite fallback is disabled)."
+            )
+        if (
+            db_path is None
+            and not is_postgres_dsn(application.state.db_path)
+            and not Config.ALLOW_SQLITE
+        ):
+            raise RuntimeError(
+                "SQLite fallback is disabled. Set EXAM_PORTAL_DB_URL in backend/.env "
+                "to your Supabase PostgreSQL connection URL."
+            )
         init_db(application.state.db_path)
         if seed_data:
             seed_if_empty(application.state.db_path)

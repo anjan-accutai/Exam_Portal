@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 
 export default function ProtectedRoute({
   allowedRoles,
+  isAuthenticated = false,
   redirectTo = "/",
   loadingLabel = "Checking authentication...",
   children,
@@ -11,7 +12,7 @@ export default function ProtectedRoute({
   const { session, role, loading } = useAuth();
   const location = useLocation();
 
-  if (loading) {
+  if (loading && !isAuthenticated) {
     return (
       <div className="container container-narrow">
         <div className="card">{loadingLabel}</div>
@@ -19,11 +20,11 @@ export default function ProtectedRoute({
     );
   }
 
-  if (!session) {
+  if (!isAuthenticated && !session) {
     return <Navigate to={redirectTo} state={{ from: location }} replace />;
   }
 
-  if (allowedRoles && allowedRoles.length > 0 && !allowedRoles.includes(role)) {
+  if (session && allowedRoles && allowedRoles.length > 0 && !allowedRoles.includes(role)) {
     const fallbackRoute = role === "admin" ? "/admin" : "/";
     return (
       <Navigate

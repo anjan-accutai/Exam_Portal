@@ -1,4 +1,5 @@
 import csv
+import hmac
 import io
 import re
 import secrets
@@ -8,10 +9,14 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from auth import (
+    ADMIN_COOKIE_NAME,
     AuthError,
     check_admin_access,
+    clear_session_cookie,
     get_app_role,
     get_optional_claims,
+    is_admin_cookie_authenticated,
+    set_session_cookie,
 )
 from config import Config
 from db import DB_INTEGRITY_ERRORS, get_db, reset_questions_sequence_if_empty
@@ -36,6 +41,10 @@ from services.excel_service import (
 from services.pdf_service import generate_exam_paper_pdf, generate_result_pdf
 
 router = APIRouter(prefix="/api/admin")
+
+
+class AdminLoginPayload(BaseModel):
+    passcode: str
 
 
 class StudentCreatePayload(BaseModel):
@@ -90,6 +99,7 @@ class QuestionUpdatePayload(BaseModel):
     option_d: str
     correct_option: str
     class_name: str
+    board: str = ""
     chapter: str
     sub_topic: str
     is_active: bool = True
@@ -105,6 +115,8 @@ def _sync_all_in_progress(db: sqlite3.Connection) -> None:
 
 @router.get("/session")
 def api_admin_session(request: Request):
+    if is_admin_cookie_authenticated(request):
+        return {"authenticated": True, "role": "admin"}
     try:
         claims = get_optional_claims(request)
     except AuthError as exc:
@@ -122,6 +134,28 @@ def api_admin_session(request: Request):
         "email": claims.get("email"),
         "user_id": claims.get("sub"),
     }
+
+
+@router.post("/login")
+def api_admin_login(payload: AdminLoginPayload, request: Request):
+    expected = request.app.state.admin_passcode
+    if not hmac.compare_digest(payload.passcode.strip(), expected):
+        return JSONResponse({"detail": "Incorrect admin passcode."}, status_code=401)
+    resp = JSONResponse({"ok": True, "authenticated": True, "role": "admin"})
+    set_session_cookie(
+        resp,
+        ADMIN_COOKIE_NAME,
+        {"admin": True},
+        request.app.state.secret_key,
+    )
+    return resp
+
+
+@router.post("/logout")
+def api_admin_logout():
+    resp = JSONResponse({"ok": True})
+    clear_session_cookie(resp, ADMIN_COOKIE_NAME)
+    return resp
 
 
 @router.get("/dashboard")
@@ -650,7 +684,7 @@ def api_admin_add_student(
     clean_phone = payload.phone.strip()
     clean_dob = payload.dob.strip()
     clean_class = payload.class_name.strip()
-    clean_board = payload.board.strip()
+    clean_board = payload.board.strip().upper()
 
     if (
         not clean_name
@@ -662,6 +696,12 @@ def api_admin_add_student(
     ):
         return JSONResponse(
             {"detail": "Name, Email, Number, DOB, Class, and Board are all required."},
+            status_code=400,
+        )
+
+    if clean_board not in ("ICSE", "CBSE"):
+        return JSONResponse(
+            {"detail": "Board must be either ICSE or CBSE."},
             status_code=400,
         )
 
@@ -753,20 +793,25 @@ def api_admin_toggle_student_status(
         return auth_err
 
     clean_id = student_id.strip().upper()
+    row = db.execute(
+        "SELECT student_id FROM students WHERE UPPER(TRIM(student_id)) = ?",
+        (clean_id,),
+    ).fetchone()
+    if row is None:
+        return JSONResponse({"detail": f"Student {clean_id} not found."}, status_code=404)
+    stored_id = row["student_id"]
     if payload.is_active:
-        cur = db.execute(
+        db.execute(
             "UPDATE students SET is_active = 1 WHERE student_id = ?",
-            (clean_id,),
+            (stored_id,),
         )
     else:
-        cur = db.execute(
+        db.execute(
             "UPDATE students SET is_active = 0, exam_enabled = 0 WHERE student_id = ?",
-            (clean_id,),
+            (stored_id,),
         )
     db.commit()
-    if cur.rowcount == 0:
-        return JSONResponse({"detail": f"Student {clean_id} not found."}, status_code=404)
-    return {"ok": True, "student_id": clean_id, "is_active": payload.is_active}
+    return {"ok": True, "student_id": stored_id, "is_active": payload.is_active}
 
 
 @router.put("/students/{student_id}/exam")
@@ -782,10 +827,12 @@ def api_admin_toggle_student_exam(
 
     clean_id = student_id.strip().upper()
     row = db.execute(
-        "SELECT is_active FROM students WHERE student_id = ?", (clean_id,)
+        "SELECT student_id, is_active FROM students WHERE UPPER(TRIM(student_id)) = ?",
+        (clean_id,),
     ).fetchone()
     if row is None:
         return JSONResponse({"detail": f"Student {clean_id} not found."}, status_code=404)
+    stored_id = row["student_id"]
     if payload.exam_enabled and not int(row["is_active"]):
         return JSONResponse(
             {"detail": "Cannot assign an exam to a student who has left the institute."},
@@ -794,10 +841,10 @@ def api_admin_toggle_student_exam(
 
     db.execute(
         "UPDATE students SET exam_enabled = ? WHERE student_id = ?",
-        (1 if payload.exam_enabled else 0, clean_id),
+        (1 if payload.exam_enabled else 0, stored_id),
     )
     db.commit()
-    return {"ok": True, "student_id": clean_id, "exam_enabled": payload.exam_enabled}
+    return {"ok": True, "student_id": stored_id, "exam_enabled": payload.exam_enabled}
 
 
 @router.post("/exams/bulk")
@@ -958,6 +1005,7 @@ def api_admin_questions(request: Request, db: sqlite3.Connection = Depends(get_d
             "option_d": q["option_d"],
             "correct_option": q["correct_option"],
             "class_name": q["class_name"],
+            "board": q["board"] or "",
             "chapter": q["chapter"],
             "sub_topic": q["sub_topic"],
             "is_active": bool(q["is_active"]),
@@ -1031,10 +1079,10 @@ def api_admin_upload_questions_excel(
             """
             INSERT INTO questions (
                 question_text, option_a, option_b, option_c, option_d,
-                correct_option, class_name, chapter, sub_topic,
+                correct_option, class_name, board, chapter, sub_topic,
                 display_order, is_active, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
             """,
             [
                 (
@@ -1045,6 +1093,7 @@ def api_admin_upload_questions_excel(
                     item["option_d"],
                     item["correct_option"],
                     item["class_name"],
+                    item["board"],
                     item["chapter"],
                     item["sub_topic"],
                     next_order + idx,
@@ -1103,6 +1152,7 @@ def api_admin_edit_question(
 
     ans = payload.correct_option.strip().upper()
     clean_class = payload.class_name.strip()
+    clean_board = payload.board.strip().upper()
     clean_chapter = payload.chapter.strip()
     clean_sub = payload.sub_topic.strip()
     clean_q = payload.question_text.strip()
@@ -1113,6 +1163,7 @@ def api_admin_edit_question(
 
     if (
         not clean_class
+        or clean_board not in ("ICSE", "CBSE")
         or not clean_chapter
         or not clean_sub
         or not clean_q
@@ -1121,7 +1172,7 @@ def api_admin_edit_question(
     ):
         return JSONResponse(
             {
-                "detail": "All fields (Class, Chapter, Sub Topic, Question, Options A-D, Correct Answer A-D) are required."
+                "detail": "All fields (Class, Board ICSE/CBSE, Chapter, Sub Topic, Question, Options A-D, Correct Answer A-D) are required."
             },
             status_code=400,
         )
@@ -1130,7 +1181,7 @@ def api_admin_edit_question(
         """
         UPDATE questions
         SET question_text = ?, option_a = ?, option_b = ?, option_c = ?, option_d = ?,
-            correct_option = ?, class_name = ?, chapter = ?, sub_topic = ?, is_active = ?
+            correct_option = ?, class_name = ?, board = ?, chapter = ?, sub_topic = ?, is_active = ?
         WHERE id = ?
         """,
         (
@@ -1141,6 +1192,7 @@ def api_admin_edit_question(
             clean_d,
             ans,
             clean_class,
+            clean_board,
             clean_chapter,
             clean_sub,
             1 if payload.is_active else 0,

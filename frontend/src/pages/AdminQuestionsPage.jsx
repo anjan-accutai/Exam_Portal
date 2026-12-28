@@ -9,6 +9,7 @@ function UploadedQuestionCard({ question, displayNumber, onSave, onDelete }) {
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({
     class_name: question.class_name || "",
+    board: question.board || "",
     chapter: question.chapter || "",
     sub_topic: question.sub_topic || "",
     question_text: question.question_text || "",
@@ -23,6 +24,7 @@ function UploadedQuestionCard({ question, displayNumber, onSave, onDelete }) {
   function startEdit() {
     setForm({
       class_name: question.class_name || "",
+      board: question.board || "",
       chapter: question.chapter || "",
       sub_topic: question.sub_topic || "",
       question_text: question.question_text || "",
@@ -75,6 +77,18 @@ function UploadedQuestionCard({ question, displayNumber, onSave, onDelete }) {
                 onChange={(e) => setForm({ ...form, class_name: e.target.value })}
                 required
               />
+            </div>
+            <div className="form-group">
+              <label>Board</label>
+              <select
+                value={form.board}
+                onChange={(e) => setForm({ ...form, board: e.target.value })}
+                required
+              >
+                <option value="">Select Board</option>
+                <option value="ICSE">ICSE</option>
+                <option value="CBSE">CBSE</option>
+              </select>
             </div>
             <div className="form-group">
               <label>Chapter</label>
@@ -215,6 +229,9 @@ function UploadedQuestionCard({ question, displayNumber, onSave, onDelete }) {
           {question.sub_topic ? ` · ${question.sub_topic}` : ""}
         </strong>
         <div className="actions-row" style={{ gap: "0.5rem" }}>
+          <span className={`badge ${question.board ? "badge-neutral" : "badge-warning"}`}>
+            {question.board || "No Board"}
+          </span>
           <span className="badge badge-success">Ans: {question.correct_option}</span>
           {!question.is_active && <span className="badge badge-neutral">Inactive</span>}
           <button
@@ -250,6 +267,7 @@ export default function AdminQuestionsPage({ examTitle, onLogout, onUnauthorized
   const [questions, setQuestions] = useState([]);
   const [activeCount, setActiveCount] = useState(0);
   const [classFilter, setClassFilter] = useState("ALL");
+  const [boardFilter, setBoardFilter] = useState("ALL");
   const [chapterFilter, setChapterFilter] = useState("ALL");
   const [subTopicFilter, setSubTopicFilter] = useState("ALL");
   const [excelFile, setExcelFile] = useState(null);
@@ -356,18 +374,20 @@ export default function AdminQuestionsPage({ examTitle, onLogout, onUnauthorized
     const set = new Set();
     for (const q of questions) {
       if (classFilter !== "ALL" && (q.class_name || "").trim() !== classFilter) continue;
+      if (boardFilter !== "ALL" && (q.board || "").trim().toUpperCase() !== boardFilter) continue;
       const ch = (q.chapter || "").trim();
       if (ch) set.add(ch);
     }
     return Array.from(set).sort((a, b) =>
       a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
     );
-  }, [questions, classFilter]);
+  }, [questions, classFilter, boardFilter]);
 
   const subTopicOptions = useMemo(() => {
     const set = new Set();
     for (const q of questions) {
       if (classFilter !== "ALL" && (q.class_name || "").trim() !== classFilter) continue;
+      if (boardFilter !== "ALL" && (q.board || "").trim().toUpperCase() !== boardFilter) continue;
       if (chapterFilter !== "ALL" && (q.chapter || "").trim() !== chapterFilter) continue;
       const st = (q.sub_topic || "").trim();
       if (st) set.add(st);
@@ -375,12 +395,15 @@ export default function AdminQuestionsPage({ examTitle, onLogout, onUnauthorized
     return Array.from(set).sort((a, b) =>
       a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
     );
-  }, [questions, classFilter, chapterFilter]);
+  }, [questions, classFilter, boardFilter, chapterFilter]);
 
   const visibleQuestions = useMemo(
     () =>
       questions.filter((q) => {
         if (classFilter !== "ALL" && (q.class_name || "").trim() !== classFilter) {
+          return false;
+        }
+        if (boardFilter !== "ALL" && (q.board || "").trim().toUpperCase() !== boardFilter) {
           return false;
         }
         if (chapterFilter !== "ALL" && (q.chapter || "").trim() !== chapterFilter) {
@@ -391,7 +414,7 @@ export default function AdminQuestionsPage({ examTitle, onLogout, onUnauthorized
         }
         return true;
       }),
-    [questions, classFilter, chapterFilter, subTopicFilter]
+    [questions, classFilter, boardFilter, chapterFilter, subTopicFilter]
   );
 
   return (
@@ -454,11 +477,11 @@ export default function AdminQuestionsPage({ examTitle, onLogout, onUnauthorized
 
         <h2>Upload Questions Excel (.xlsx)</h2>
         <p className="muted" style={{ fontSize: "0.9rem" }}>
-          Template columns: <code>Class</code>, <code>Chapter</code>,{" "}
-          <code>Sub Topic</code>, <code>Question</code>, <code>Option A</code>,{" "}
-          <code>Option B</code>, <code>Option C</code>, <code>Option D</code>,{" "}
-          <code>Correct Answer</code> (A–D). Any row with a blank field will not be added
-          as a question.
+          Template columns: <code>Class</code>, <code>Board</code> (ICSE or CBSE),{" "}
+          <code>Chapter</code>, <code>Sub Topic</code>, <code>Question</code>,{" "}
+          <code>Option A</code>, <code>Option B</code>, <code>Option C</code>,{" "}
+          <code>Option D</code>, <code>Correct Answer</code> (A–D). Any row with a blank
+          field or invalid board will not be added as a question.
         </p>
 
         <form onSubmit={handleExcelUpload}>
@@ -526,6 +549,21 @@ export default function AdminQuestionsPage({ examTitle, onLogout, onUnauthorized
                   {cls}
                 </option>
               ))}
+            </select>
+
+            <select
+              aria-label="Filter Questions by Board"
+              value={boardFilter}
+              onChange={(e) => {
+                setBoardFilter(e.target.value);
+                setChapterFilter("ALL");
+                setSubTopicFilter("ALL");
+              }}
+              style={{ width: "auto", minWidth: "125px" }}
+            >
+              <option value="ALL">All Boards</option>
+              <option value="ICSE">ICSE</option>
+              <option value="CBSE">CBSE</option>
             </select>
 
             <select

@@ -43,14 +43,15 @@ a:hover {
 .topbar {
   background: #ffffff;
   color: var(--text);
-  padding: 0.7rem 1.25rem;
+  padding: 0.7rem 1.5rem;
   border-bottom: 1px solid var(--border);
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
 }
 
 .topbar-inner {
-  max-width: 1040px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -108,13 +109,15 @@ a:hover {
 }
 
 .container {
-  max-width: 980px;
-  margin: 1.75rem auto;
-  padding: 0 1rem 2.5rem;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 1.25rem 1.5rem 2.5rem;
 }
 
 .container-narrow {
   max-width: 540px;
+  margin: 2rem auto;
 }
 
 .card {
@@ -349,12 +352,13 @@ textarea:focus {
   background: #ffffff;
   border-bottom: 2px solid var(--border);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
-  padding: 0.75rem 1rem;
+  padding: 0.75rem 1.5rem;
 }
 
 .exam-hud-inner {
-  max-width: 980px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;

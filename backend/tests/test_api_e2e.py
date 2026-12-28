@@ -55,17 +55,17 @@ def client(tmp_path):
         yield c
 
 
-def _sample_excel_bytes() -> bytes:
+def _sample_excel_bytes(board: str = "ICSE") -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Questions"
     ws.append([
-        "Class", "Chapter", "Sub Topic", "Question",
+        "Class", "Board", "Chapter", "Sub Topic", "Question",
         "Option A", "Option B", "Option C", "Option D", "Correct Answer"
     ])
     for i in range(1, 21):
         ws.append([
-            "Class 5", f"Ch. {(i - 1) % 3 + 1}", f"Sub {(i - 1) % 2 + 1}", f"Sample Q{i}?",
+            "Class 5", board, f"Ch. {(i - 1) % 3 + 1}", f"Sub {(i - 1) % 2 + 1}", f"Sample {board} Q{i}?",
             "A1", "B1", "C1", "D1", "B"
         ])
     buf = io.BytesIO()
@@ -97,10 +97,17 @@ def test_http_student_and_admin_e2e(client: TestClient):
     r_tpl = client.get("/api/admin/questions/template.xlsx", headers=admin_headers)
     assert r_tpl.status_code == 200
 
+    # Assign board to seeded student STU108
+    from db import get_connection
+    conn = get_connection(client.app.state.db_path)
+    conn.execute("UPDATE students SET board = 'ICSE' WHERE student_id = 'STU108'")
+    conn.commit()
+    conn.close()
+
     r_up = client.post(
         "/api/admin/questions/upload",
         headers=admin_headers,
-        files={"file": ("q.xlsx", _sample_excel_bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        files={"file": ("q.xlsx", _sample_excel_bytes("ICSE"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
         data={"replace_existing": "false"},
     )
     assert r_up.status_code == 200
@@ -144,3 +151,116 @@ def test_http_student_and_admin_e2e(client: TestClient):
     r_pdf = client.get("/api/result/pdf", headers=student_headers)
     assert r_pdf.status_code == 200
     assert r_pdf.content.startswith(b"%PDF-")
+
+
+def test_admin_passcode_login_and_student_toggles(client: TestClient):
+    # Wrong passcode rejected
+    r_bad = client.post("/api/admin/login", json={"passcode": "wrong"})
+    assert r_bad.status_code == 401
+    assert client.get("/api/admin/session").json()["authenticated"] is False
+
+    # Default admin123 passcode succeeds and sets session cookie
+    r_login = client.post("/api/admin/login", json={"passcode": "admin123"})
+    assert r_login.status_code == 200
+    assert r_login.json()["authenticated"] is True
+    assert client.get("/api/admin/session").json()["authenticated"] is True
+
+    # Toggle student exam and status off/on
+    r_exam_on = client.put("/api/admin/students/STU108/exam", json={"exam_enabled": True})
+    assert r_exam_on.status_code == 200
+    assert r_exam_on.json()["exam_enabled"] is True
+
+    r_status_off = client.put("/api/admin/students/STU108/status", json={"is_active": False})
+    assert r_status_off.status_code == 200
+    assert r_status_off.json()["is_active"] is False
+
+    # Re-enable status and toggle exam off
+    r_status_on = client.put("/api/admin/students/STU108/status", json={"is_active": True})
+    assert r_status_on.status_code == 200
+    assert r_status_on.json()["is_active"] is True
+
+    r_exam_off = client.put("/api/admin/students/STU108/exam", json={"exam_enabled": False})
+    assert r_exam_off.status_code == 200
+    assert r_exam_off.json()["exam_enabled"] is False
+
+    # Logout clears admin cookie
+    r_out = client.post("/api/admin/logout")
+    assert r_out.status_code == 200
+    assert client.get("/api/admin/session").json()["authenticated"] is False
+
+
+def test_board_isolation_icse_vs_cbse(client: TestClient):
+    from db import get_connection
+
+    assert client.post("/api/admin/login", json={"passcode": "admin123"}).status_code == 200
+
+    # Upload 10 ICSE questions and 10 CBSE questions for Class 5
+    r_icse = client.post(
+        "/api/admin/questions/upload",
+        files={"file": ("icse.xlsx", _sample_excel_bytes("ICSE"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        data={"replace_existing": "false"},
+    )
+    assert r_icse.status_code == 200
+
+    r_cbse = client.post(
+        "/api/admin/questions/upload",
+        files={"file": ("cbse.xlsx", _sample_excel_bytes("CBSE"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        data={"replace_existing": "false"},
+    )
+    assert r_cbse.status_code == 200
+
+    assert client.put(
+        "/api/admin/exam-config",
+        json={"class_name": "Class 5", "chapters": [], "sub_topics": [], "question_count": 5},
+    ).status_code == 200
+
+    conn = get_connection(client.app.state.db_path)
+    conn.execute("UPDATE students SET board = 'ICSE', exam_enabled = 1 WHERE student_id = 'STU108'")
+    conn.execute("UPDATE students SET board = 'CBSE', exam_enabled = 1 WHERE student_id = 'STU501'")
+    conn.commit()
+    conn.close()
+
+    icse_headers = {
+        "Authorization": f"Bearer {_sign_es256_jwt('stu-icse', 'student', student_id='STU108')}"
+    }
+    cbse_headers = {
+        "Authorization": f"Bearer {_sign_es256_jwt('stu-cbse', 'student', student_id='STU501')}"
+    }
+
+    icse_start = client.post("/api/guidelines/accept", headers=icse_headers, json={"accepted": True})
+    assert icse_start.status_code == 200
+    assert len(icse_start.json()["questions"]) == 5
+    assert all("Sample ICSE Q" in q["question_text"] for q in icse_start.json()["questions"])
+
+    cbse_start = client.post("/api/guidelines/accept", headers=cbse_headers, json={"accepted": True})
+    assert cbse_start.status_code == 200
+    assert len(cbse_start.json()["questions"]) == 5
+    assert all("Sample CBSE Q" in q["question_text"] for q in cbse_start.json()["questions"])
+
+
+def test_student_id_and_compact_dob_password_login(client: TestClient):
+    from db import get_connection
+    conn = get_connection(client.app.state.db_path)
+    conn.execute("UPDATE students SET dob = '2012-05-15' WHERE student_id = 'STU108'")
+    conn.commit()
+    conn.close()
+
+    # Rejects slashes, dots, spaces
+    assert client.post("/api/login", json={"student_id": "STU108", "password": "15/05/2012"}).status_code == 400
+    assert client.post("/api/login", json={"student_id": "STU108", "password": "15.05.2012"}).status_code == 400
+    assert client.post("/api/login", json={"student_id": "STU108", "password": "15 05 2012"}).status_code == 400
+    # Rejects wrong password
+    assert client.post("/api/login", json={"student_id": "STU108", "password": "16052012"}).status_code == 401
+
+    # Accepts Student ID + 8-digit DDMMYYYY password and sets signed session cookie
+    r_ok = client.post("/api/login", json={"student_id": "stu108", "password": "15052012"})
+    assert r_ok.status_code == 200
+    assert r_ok.json()["authenticated"] is True
+    assert r_ok.json()["student"]["student_id"] == "STU108"
+
+    r_sess = client.get("/api/session")
+    assert r_sess.status_code == 200
+    assert r_sess.json()["authenticated"] is True
+
+    assert client.post("/api/logout").status_code == 200
+    assert client.get("/api/session").json()["authenticated"] is False

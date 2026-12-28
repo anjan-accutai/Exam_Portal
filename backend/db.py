@@ -191,6 +191,7 @@ CREATE TABLE IF NOT EXISTS questions (
     option_d TEXT NOT NULL,
     correct_option TEXT NOT NULL CHECK(correct_option IN ('A', 'B', 'C', 'D')),
     class_name TEXT NOT NULL DEFAULT 'Class 5',
+    board TEXT NOT NULL DEFAULT '',
     chapter TEXT NOT NULL DEFAULT '',
     sub_topic TEXT NOT NULL DEFAULT '',
     display_order INTEGER NOT NULL DEFAULT 0,
@@ -626,6 +627,7 @@ def init_db(db_path: str) -> None:
             "CREATE INDEX IF NOT EXISTS idx_students_supabase_user_id ON students(supabase_user_id)"
         )
         _ensure_column(conn, "questions", "class_name", "TEXT NOT NULL DEFAULT 'Class 5'")
+        _ensure_column(conn, "questions", "board", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "questions", "chapter", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "questions", "sub_topic", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "exam_configs", "exam_name", "TEXT NOT NULL DEFAULT 'Assessment Exam'")

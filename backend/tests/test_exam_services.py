@@ -139,12 +139,12 @@ def _admin_request(sub: str = "admin-uid-1", email: str = "admin@example.com"):
     return _make_request(bearer_token=token)
 
 
-def _build_class5_excel_bytes(count: int = 60) -> bytes:
+def _build_class5_excel_bytes(count: int = 60, board: str = "ICSE") -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Questions"
     ws.append([
-        "Class", "Chapter", "Sub Topic", "Question",
+        "Class", "Board", "Chapter", "Sub Topic", "Question",
         "Option A", "Option B", "Option C", "Option D", "Correct Answer"
     ])
     chapters = ["Ch. 1", "Ch. 2", "Ch. 3"]
@@ -159,9 +159,10 @@ def _build_class5_excel_bytes(count: int = 60) -> bytes:
         correct = ("A", "B", "C", "D")[(idx - 1) % 4]
         ws.append([
             "Class 5",
+            board,
             ch,
             sub,
-            f"Class 5 {ch} {sub} Question {idx}?",
+            f"Class 5 {board} {ch} {sub} Question {idx}?",
             "Opt A",
             "Opt B",
             "Opt C",
@@ -183,6 +184,8 @@ def db_conn(tmp_path):
     init_db(db_file)
     seed_if_empty(db_file)
     conn = get_connection(db_file)
+    conn.execute("UPDATE students SET board = 'ICSE' WHERE board = ''")
+    conn.commit()
     try:
         assert conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 0
         admin_req = _admin_request()
@@ -551,9 +554,10 @@ def test_excel_template_9_columns_validation_and_delete_all(db_conn):
     )
     wb = openpyxl.load_workbook(io.BytesIO(tpl_resp.body))
     ws = wb["Questions"]
-    headers = [ws.cell(row=1, column=i).value for i in range(1, 10)]
+    headers = [ws.cell(row=1, column=i).value for i in range(1, 11)]
     assert headers == [
         "Class",
+        "Board",
         "Chapter",
         "Sub Topic",
         "Question",
@@ -567,11 +571,12 @@ def test_excel_template_9_columns_validation_and_delete_all(db_conn):
     q_list = api_admin_questions(admin_req, db_conn)["questions"]
     assert len(q_list) == 60
     assert q_list[0]["chapter"] == "Ch. 1"
+    assert q_list[0]["board"] == "ICSE"
 
     bad_wb = openpyxl.Workbook()
     bad_ws = bad_wb.active
     bad_ws.append(headers)
-    bad_ws.append(["Class 5", "Ch. 1", "Intro", "Bad question", "A", "B", "C", "D", "Z"])
+    bad_ws.append(["Class 5", "ICSE", "Ch. 1", "Intro", "Bad question", "A", "B", "C", "D", "Z"])
     bad_buf = io.BytesIO()
     bad_wb.save(bad_buf)
     bad_resp = api_admin_upload_questions_excel(
@@ -587,16 +592,18 @@ def test_excel_template_9_columns_validation_and_delete_all(db_conn):
     assert del_resp["deleted"] == 60
     assert db_conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 0
 
-    # Mixed workbook: rows with ANY blank field are NOT imported as questions
+    # Mixed workbook: rows with ANY blank field or invalid Board are NOT imported as questions
     mix_wb = openpyxl.Workbook()
     mix_ws = mix_wb.active
     mix_ws.append(headers)
-    mix_ws.append(["Class 5", "Ch. 1", "History", "Valid Q1?", "A1", "B1", "C1", "D1", "B"])
-    mix_ws.append(["", "Ch. 1", "History", "Blank Class?", "A1", "B1", "C1", "D1", "B"])
-    mix_ws.append(["Class 5", "", "History", "Blank Chapter?", "A1", "B1", "C1", "D1", "B"])
-    mix_ws.append(["Class 5", "Ch. 1", "", "Blank Sub Topic?", "A1", "B1", "C1", "D1", "B"])
-    mix_ws.append(["Class 5", "Ch. 1", "History", "Blank Option D?", "A1", "B1", "C1", "", "B"])
-    mix_ws.append(["Class 5", "Ch. 1", "History", "Blank Answer?", "A1", "B1", "C1", "D1", ""])
+    mix_ws.append(["Class 5", "ICSE", "Ch. 1", "History", "Valid Q1?", "A1", "B1", "C1", "D1", "B"])
+    mix_ws.append(["", "ICSE", "Ch. 1", "History", "Blank Class?", "A1", "B1", "C1", "D1", "B"])
+    mix_ws.append(["Class 5", "", "Ch. 1", "History", "Blank Board?", "A1", "B1", "C1", "D1", "B"])
+    mix_ws.append(["Class 5", "IB", "Ch. 1", "History", "Invalid Board?", "A1", "B1", "C1", "D1", "B"])
+    mix_ws.append(["Class 5", "CBSE", "", "History", "Blank Chapter?", "A1", "B1", "C1", "D1", "B"])
+    mix_ws.append(["Class 5", "CBSE", "Ch. 1", "", "Blank Sub Topic?", "A1", "B1", "C1", "D1", "B"])
+    mix_ws.append(["Class 5", "CBSE", "Ch. 1", "History", "Blank Option D?", "A1", "B1", "C1", "", "B"])
+    mix_ws.append(["Class 5", "CBSE", "Ch. 1", "History", "Blank Answer?", "A1", "B1", "C1", "D1", ""])
     mix_buf = io.BytesIO()
     mix_wb.save(mix_buf)
     mix_resp = api_admin_upload_questions_excel(
@@ -606,7 +613,7 @@ def test_excel_template_9_columns_validation_and_delete_all(db_conn):
         db=db_conn,
     )
     assert mix_resp["imported_count"] == 1
-    assert mix_resp["skipped_count"] == 5
+    assert mix_resp["skipped_count"] == 7
     assert db_conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 1
 
     # Edit the uploaded question (reject blank fields, accept valid update)
@@ -623,6 +630,7 @@ def test_excel_template_9_columns_validation_and_delete_all(db_conn):
             option_d="D1",
             correct_option="C",
             class_name="Class 5",
+            board="ICSE",
             chapter="",
             sub_topic="History",
             is_active=True,
@@ -642,6 +650,7 @@ def test_excel_template_9_columns_validation_and_delete_all(db_conn):
             option_d="D1",
             correct_option="C",
             class_name="Class 5",
+            board="CBSE",
             chapter="Ch. 1",
             sub_topic="Updated Topic",
             is_active=True,
@@ -652,6 +661,7 @@ def test_excel_template_9_columns_validation_and_delete_all(db_conn):
     assert ok_edit["ok"] is True
     updated_q = api_admin_questions(admin_req, db_conn)["questions"][0]
     assert updated_q["question_text"] == "Updated Q1?"
+    assert updated_q["board"] == "CBSE"
     assert updated_q["correct_option"] == "C"
     assert updated_q["sub_topic"] == "Updated Topic"
 

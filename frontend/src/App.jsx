@@ -23,6 +23,11 @@ function StudentRouter({ session, setSession, authError }) {
   }, []);
 
   async function handleLogout() {
+    try {
+      await studentApi.logout();
+    } catch (_err) {
+      // Ignore logout network errors
+    }
     await signOut();
     setSession({
       authenticated: false,
@@ -93,6 +98,7 @@ function StudentRouter({ session, setSession, authError }) {
         element={
           <ProtectedRoute
             allowedRoles={["student"]}
+            isAuthenticated={Boolean(session.authenticated)}
             redirectTo="/"
             loadingLabel="Loading exam portal..."
           />
@@ -159,7 +165,6 @@ function StudentRouter({ session, setSession, authError }) {
 }
 
 function AdminRouter({ examTitle }) {
-  const { session: supaSession, role, loading: authLoading, signOut } = useAuth();
   const [adminAuth, setAdminAuth] = useState(null);
   const navigate = useNavigate();
 
@@ -168,36 +173,39 @@ function AdminRouter({ examTitle }) {
   }, []);
 
   const checkAdminSession = useCallback(async () => {
-    if (authLoading) return;
-    if (!supaSession || role !== "admin") {
-      setAdminAuth(false);
-      return;
-    }
     try {
       const res = await adminApi.getSession();
       setAdminAuth(Boolean(res.authenticated));
     } catch (_err) {
       setAdminAuth(false);
     }
-  }, [authLoading, supaSession, role]);
+  }, []);
 
   useEffect(() => {
     checkAdminSession();
   }, [checkAdminSession]);
 
   async function handleAdminLogout() {
-    await signOut();
+    try {
+      await adminApi.logout();
+    } catch (_err) {
+      // Ignore logout network errors
+    }
     setAdminAuth(false);
     navigate("/admin/login");
   }
 
   async function handleUnauthorized() {
-    await signOut();
+    try {
+      await adminApi.logout();
+    } catch (_err) {
+      // Ignore logout network errors
+    }
     setAdminAuth(false);
     navigate("/admin/login");
   }
 
-  if (authLoading || adminAuth === null) {
+  if (adminAuth === null) {
     return (
       <div className="container container-narrow">
         <div className="card">Loading admin portal...</div>
@@ -225,71 +233,61 @@ function AdminRouter({ examTitle }) {
       />
 
       <Route
+        path="/"
         element={
-          <ProtectedRoute
-            allowedRoles={["admin"]}
-            redirectTo="/admin/login"
-            loadingLabel="Loading admin portal..."
-          />
+          adminAuth ? (
+            <AdminDashboardPage
+              examTitle={examTitle}
+              onLogout={handleAdminLogout}
+              onUnauthorized={handleUnauthorized}
+            />
+          ) : (
+            <Navigate to="/admin/login" replace />
+          )
         }
-      >
-        <Route
-          path="/"
-          element={
-            adminAuth ? (
-              <AdminDashboardPage
-                examTitle={examTitle}
-                onLogout={handleAdminLogout}
-                onUnauthorized={handleUnauthorized}
-              />
-            ) : (
-              <Navigate to="/admin/login" replace />
-            )
-          }
-        />
-        <Route
-          path="/students"
-          element={
-            adminAuth ? (
-              <AdminStudentsPage
-                examTitle={examTitle}
-                onLogout={handleAdminLogout}
-                onUnauthorized={handleUnauthorized}
-              />
-            ) : (
-              <Navigate to="/admin/login" replace />
-            )
-          }
-        />
-        <Route
-          path="/exams"
-          element={
-            adminAuth ? (
-              <AdminExamsPage
-                examTitle={examTitle}
-                onLogout={handleAdminLogout}
-                onUnauthorized={handleUnauthorized}
-              />
-            ) : (
-              <Navigate to="/admin/login" replace />
-            )
-          }
-        />
-        <Route
-          path="/questions"
-          element={
-            adminAuth ? (
-              <AdminQuestionsPage
-                examTitle={examTitle}
-                onLogout={handleAdminLogout}
-                onUnauthorized={handleUnauthorized}
-              />
-            ) : (
-              <Navigate to="/admin/login" replace />
-            )
-          }
-        />
-      </Route>
+      />
+      <Route
+        path="/students"
+        element={
+          adminAuth ? (
+            <AdminStudentsPage
+              examTitle={examTitle}
+              onLogout={handleAdminLogout}
+              onUnauthorized={handleUnauthorized}
+            />
+          ) : (
+            <Navigate to="/admin/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/exams"
+        element={
+          adminAuth ? (
+            <AdminExamsPage
+              examTitle={examTitle}
+              onLogout={handleAdminLogout}
+              onUnauthorized={handleUnauthorized}
+            />
+          ) : (
+            <Navigate to="/admin/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/questions"
+        element={
+          adminAuth ? (
+            <AdminQuestionsPage
+              examTitle={examTitle}
+              onLogout={handleAdminLogout}
+              onUnauthorized={handleUnauthorized}
+            />
+          ) : (
+            <Navigate to="/admin/login" replace />
+          )
+        }
+      />
 
       <Route path="*" element={<Navigate to="/admin" replace />} />
     </Routes>
@@ -303,7 +301,7 @@ function AppShell() {
 
   const refreshSession = useCallback(async () => {
     if (authLoading) return;
-    if (!supaSession || role === "admin") {
+    if (supaSession && role === "admin") {
       setSession({
         authenticated: false,
         state: "unauthenticated",
@@ -317,7 +315,7 @@ function AppShell() {
       setSession(data);
     } catch (err) {
       if (err.status === 403) {
-        await signOut();
+        if (supaSession) await signOut();
         setAuthError(err.message);
       }
       setSession({

@@ -8,6 +8,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 
 TEMPLATE_HEADERS = [
     "Class",
+    "Board",
     "Chapter",
     "Sub Topic",
     "Question",
@@ -18,10 +19,14 @@ TEMPLATE_HEADERS = [
     "Correct Answer",
 ]
 
+ALLOWED_BOARDS = ("ICSE", "CBSE")
+
 HEADER_ALIASES = {
     "class": "class_name",
     "classname": "class_name",
     "grade": "class_name",
+    "board": "board",
+    "boardname": "board",
     "chapter": "chapter",
     "chaptername": "chapter",
     "subtopic": "sub_topic",
@@ -92,23 +97,27 @@ def generate_question_template_xlsx() -> bytes:
         cell.font = header_font
         cell.alignment = Alignment(horizontal="center", vertical="center")
 
-    col_widths = [14, 20, 24, 48, 24, 24, 24, 24, 16]
+    col_widths = [14, 12, 20, 24, 48, 24, 24, 24, 24, 16]
     for idx, width in enumerate(col_widths, start=1):
         col_letter = openpyxl.utils.get_column_letter(idx)
         ws.column_dimensions[col_letter].width = width
 
     ws.freeze_panes = "A2"
 
+    board_dv = DataValidation(type="list", formula1='"ICSE,CBSE"', allow_blank=False)
+    ws.add_data_validation(board_dv)
+    board_dv.add("B2:B2000")
+
     ans_dv = DataValidation(type="list", formula1='"A,B,C,D"', allow_blank=False)
     ws.add_data_validation(ans_dv)
-    ans_dv.add("I2:I2000")
+    ans_dv.add("J2:J2000")
 
     inst = wb.create_sheet(title="Instructions")
     inst.append(["How to Fill the Questions Sheet"])
     inst["A1"].font = Font(bold=True, size=13, color="1E3A5F")
     inst.append(["1. Enter your questions starting on row 2 of the 'Questions' sheet."])
-    inst.append(["2. All 9 columns are required: Class, Chapter, Sub Topic, Question, Option A, Option B, Option C, Option D, Correct Answer (A, B, C, or D)."])
-    inst.append(["3. If any field in a row is blank, that row will not be added as a question."])
+    inst.append(["2. All 10 columns are required: Class, Board (ICSE or CBSE), Chapter, Sub Topic, Question, Option A, Option B, Option C, Option D, Correct Answer (A, B, C, or D)."])
+    inst.append(["3. If any field in a row is blank or Board is not ICSE/CBSE, that row will not be added as a question."])
     inst.append([])
     inst.append(TEMPLATE_HEADERS)
     for col_idx in range(1, len(TEMPLATE_HEADERS) + 1):
@@ -117,6 +126,7 @@ def generate_question_template_xlsx() -> bytes:
         c.font = header_font
     inst.append([
         "Class 5",
+        "ICSE",
         "Chapter 1: Evolution of Computers",
         "Mechanical Counting Devices",
         "Which of the following is one of the earliest mechanical counting devices?",
@@ -156,14 +166,14 @@ def parse_questions_excel(file_bytes: bytes) -> Dict[str, Any]:
         if key and key not in col_map:
             col_map[key] = idx
 
-    required_headers = ("class_name", "chapter", "sub_topic", "question_text", "correct_option")
+    required_headers = ("class_name", "board", "chapter", "sub_topic", "question_text", "correct_option")
     has_options = all(k in col_map for k in ("option_a", "option_b", "option_c", "option_d")) or (
         "options_combined" in col_map
     )
     if any(k not in col_map for k in required_headers) or not has_options:
         raise ValueError(
             "Missing required columns. Download the Excel template and use columns: "
-            "Class, Chapter, Sub Topic, Question, Option A, Option B, Option C, Option D, Correct Answer."
+            "Class, Board, Chapter, Sub Topic, Question, Option A, Option B, Option C, Option D, Correct Answer."
         )
 
     parsed: List[Dict[str, Any]] = []
@@ -178,6 +188,8 @@ def parse_questions_excel(file_bytes: bytes) -> Dict[str, Any]:
             return _cell_str(row[idx]) if idx is not None and idx < len(row) else ""
 
         class_name = get_field("class_name")
+        board_raw = get_field("board")
+        board = board_raw.strip().upper()
         chapter = get_field("chapter")
         sub_topic = get_field("sub_topic")
         question_text = get_field("question_text")
@@ -199,6 +211,10 @@ def parse_questions_excel(file_bytes: bytes) -> Dict[str, Any]:
         missing_fields = []
         if not class_name:
             missing_fields.append("Class")
+        if not board_raw:
+            missing_fields.append("Board")
+        elif board not in ALLOWED_BOARDS:
+            missing_fields.append("Board must be ICSE or CBSE")
         if not chapter:
             missing_fields.append("Chapter")
         if not sub_topic:
@@ -219,6 +235,7 @@ def parse_questions_excel(file_bytes: bytes) -> Dict[str, Any]:
         parsed.append(
             {
                 "class_name": class_name,
+                "board": board,
                 "chapter": chapter,
                 "sub_topic": sub_topic,
                 "question_text": question_text,

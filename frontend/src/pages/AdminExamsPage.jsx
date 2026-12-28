@@ -109,6 +109,7 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
   const [questionCount, setQuestionCount] = useState(10);
   const [configSaveStatus, setConfigSaveStatus] = useState("");
 
+  const [boardFilter, setBoardFilter] = useState("ALL");
   const [search, setSearch] = useState("");
   const [showClassList, setShowClassList] = useState(false);
   const [error, setError] = useState("");
@@ -299,15 +300,26 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
   const classStudents = useMemo(() => {
     if (!selectedConfigClass) return [];
     return students
-      .filter((s) => (s.class_name || "").trim() === selectedConfigClass)
+      .filter((s) => {
+        if ((s.class_name || "").trim() !== selectedConfigClass) return false;
+        if (boardFilter !== "ALL" && (s.board || "").trim().toUpperCase() !== boardFilter) {
+          return false;
+        }
+        return true;
+      })
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-  }, [students, selectedConfigClass]);
+  }, [students, selectedConfigClass, boardFilter]);
 
   const searchResults = useMemo(() => {
     const q = search.trim();
     if (!q) return [];
     return students
-      .filter((s) => matchesNameOrId(s, q))
+      .filter((s) => {
+        if (boardFilter !== "ALL" && (s.board || "").trim().toUpperCase() !== boardFilter) {
+          return false;
+        }
+        return matchesNameOrId(s, q);
+      })
       .sort((a, b) => {
         const clsCmp = (a.class_name || "").localeCompare(b.class_name || "", undefined, {
           numeric: true,
@@ -322,7 +334,7 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
           numeric: true,
         });
       });
-  }, [students, search]);
+  }, [students, search, boardFilter]);
 
   const hasSearch = Boolean(search.trim());
 
@@ -459,6 +471,16 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
               onChange={(e) => setSearch(e.target.value)}
               style={{ maxWidth: "460px" }}
             />
+            <select
+              aria-label="Filter Exam Students by Board"
+              value={boardFilter}
+              onChange={(e) => setBoardFilter(e.target.value)}
+              style={{ width: "auto", minWidth: "140px" }}
+            >
+              <option value="ALL">All Boards</option>
+              <option value="ICSE">ICSE</option>
+              <option value="CBSE">CBSE</option>
+            </select>
             {hasSearch && (
               <button
                 type="button"
@@ -667,20 +689,36 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
           <div>
             <h2>
               Class Assignment — {selectedConfigClass || "Selected Class"}
+              {boardFilter !== "ALL" ? ` (${boardFilter})` : ""}
             </h2>
             <p className="muted" style={{ marginBottom: 0 }}>
               Bulk assign or clear exams for all active students in{" "}
-              <strong>{selectedConfigClass || "this class"}</strong>.
+              <strong>
+                {selectedConfigClass || "this class"}
+                {boardFilter !== "ALL" ? ` · ${boardFilter}` : ""}
+              </strong>
+              .
             </p>
           </div>
           <div className="actions-row">
+            <select
+              aria-label="Filter Class Assignment by Board"
+              value={boardFilter}
+              onChange={(e) => setBoardFilter(e.target.value)}
+              style={{ width: "auto", minWidth: "140px" }}
+            >
+              <option value="ALL">All Boards</option>
+              <option value="ICSE">ICSE</option>
+              <option value="CBSE">CBSE</option>
+            </select>
             <button
               type="button"
               className="btn btn-success btn-sm"
               disabled={busyId === "BULK" || classStudents.length === 0}
               onClick={() => handleBulk(true)}
             >
-              Assign Exam to All ({selectedConfigClass})
+              Assign Exam to All ({selectedConfigClass}
+              {boardFilter !== "ALL" ? ` · ${boardFilter}` : ""})
             </button>
             <button
               type="button"
@@ -688,7 +726,8 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
               disabled={busyId === "BULK" || classStudents.length === 0}
               onClick={() => handleBulk(false)}
             >
-              Set No Exam for All ({selectedConfigClass})
+              Set No Exam for All ({selectedConfigClass}
+              {boardFilter !== "ALL" ? ` · ${boardFilter}` : ""})
             </button>
             <button
               type="button"

@@ -49,9 +49,16 @@ class Config:
     SECRET_KEY = os.environ.get(
         "EXAM_PORTAL_SECRET_KEY", "dev-exam-portal-secret-change-in-prod"
     )
-    DATABASE_PATH = os.environ.get("EXAM_PORTAL_DB_URL") or os.environ.get(
-        "EXAM_PORTAL_DB_PATH",
-        os.path.join(APP_DATA_DIR, "exam_portal.db"),
+    EXAM_PORTAL_DB_URL = os.environ.get("EXAM_PORTAL_DB_URL", "").strip()
+    ALLOW_SQLITE = os.environ.get("EXAM_PORTAL_ALLOW_SQLITE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    DATABASE_PATH = (
+        EXAM_PORTAL_DB_URL
+        or os.environ.get("EXAM_PORTAL_DB_PATH", "").strip()
+        or (os.path.join(APP_DATA_DIR, "exam_portal.db") if ALLOW_SQLITE else "")
     )
     ADMIN_PASSCODE = os.environ.get("EXAM_PORTAL_ADMIN_PASSCODE", "admin123")
     EXAM_TITLE = os.environ.get("EXAM_PORTAL_TITLE", "General Assessment Exam")

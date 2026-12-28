@@ -1,13 +1,19 @@
+from datetime import datetime
+import re
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from auth import (
+    STUDENT_COOKIE_NAME,
     AuthError,
+    clear_session_cookie,
     get_optional_claims,
+    get_student_cookie_id,
     require_claims,
     resolve_student_from_claims,
+    set_session_cookie,
 )
 from config import Config
 from db import get_db
@@ -43,6 +49,11 @@ def build_guidelines(question_count: int) -> List[str]:
         "You can take the exam only once.",
         "After you submit, you can download your result PDF.",
     ]
+
+
+class StudentLoginPayload(BaseModel):
+    student_id: str = ""
+    password: str = ""
 
 
 class GuidelinesAcceptPayload(BaseModel):
@@ -144,15 +155,49 @@ def _build_student_session_state(
     return base
 
 
+def _resolve_cookie_student(db: sqlite3.Connection, student_id: str) -> sqlite3.Row:
+    student = db.execute(
+        "SELECT * FROM students WHERE UPPER(TRIM(student_id)) = ?",
+        (student_id,),
+    ).fetchone()
+    if student is None:
+        raise AuthError("Session expired. Please sign in again.", 401)
+    if not int(student["is_active"]):
+        raise AuthError(
+            "Your student account is marked as having left the institute. Contact the administrator.",
+            403,
+        )
+    return student
+
+
 def _authenticate_student_or_error(
     request: Request, db: sqlite3.Connection
 ) -> Tuple[Optional[Any], Optional[JSONResponse]]:
     try:
-        claims = require_claims(request)
-        student = resolve_student_from_claims(db, claims)
-        return student, None
+        claims = get_optional_claims(request)
+        if claims is not None:
+            student = resolve_student_from_claims(db, claims)
+            return student, None
+        cookie_sid = get_student_cookie_id(request)
+        if cookie_sid:
+            student = _resolve_cookie_student(db, cookie_sid)
+            return student, None
+        raise AuthError("Not authenticated.", 401)
     except AuthError as exc:
         return None, JSONResponse({"ok": False, "detail": exc.detail}, status_code=exc.status_code)
+
+
+def _convert_compact_dob_password(raw_password: str) -> Optional[str]:
+    if not re.fullmatch(r"\d{8}", raw_password):
+        return None
+    day = int(raw_password[0:2])
+    month = int(raw_password[2:4])
+    year = int(raw_password[4:8])
+    try:
+        dt = datetime(year, month, day)
+    except ValueError:
+        return None
+    return dt.strftime("%Y-%m-%d")
 
 
 @router.get("/config")
@@ -163,6 +208,69 @@ def api_config():
         "duration_minutes": Config.EXAM_DURATION_SECONDS // 60,
         "max_violations": Config.MAX_VIOLATIONS,
     }
+
+
+@router.post("/login")
+def api_student_login(
+    payload: StudentLoginPayload,
+    request: Request,
+    db: sqlite3.Connection = Depends(get_db),
+):
+    clean_id = (payload.student_id or "").strip().upper()
+    raw_password = payload.password or ""
+    if not clean_id or not raw_password:
+        return JSONResponse(
+            {"detail": "Student ID and Password are required."},
+            status_code=400,
+        )
+
+    if not re.fullmatch(r"\d{8}", raw_password):
+        return JSONResponse(
+            {"detail": "Password must be 8 digits with no spaces or special characters (like / or .)."},
+            status_code=400,
+        )
+
+    iso_dob = _convert_compact_dob_password(raw_password)
+    if iso_dob is None:
+        return JSONResponse(
+            {"detail": "Invalid Student ID or Password."},
+            status_code=401,
+        )
+
+    student = db.execute(
+        "SELECT * FROM students WHERE UPPER(TRIM(student_id)) = ? AND (dob = ? OR REPLACE(dob, '-', '') = ?)",
+        (clean_id, iso_dob, raw_password),
+    ).fetchone()
+    if student is None:
+        return JSONResponse(
+            {"detail": "Invalid Student ID or Password."},
+            status_code=401,
+        )
+    if not int(student["is_active"]):
+        return JSONResponse(
+            {"detail": "Your student account is marked as having left the institute. Contact the administrator."},
+            status_code=403,
+        )
+
+    state_data = _build_student_session_state(db, student)
+    resp = JSONResponse(state_data)
+    secret_key = (
+        getattr(getattr(request.app, "state", None), "secret_key", None) or Config.SECRET_KEY
+    )
+    set_session_cookie(
+        resp,
+        STUDENT_COOKIE_NAME,
+        {"student_id": student["student_id"]},
+        secret_key,
+    )
+    return resp
+
+
+@router.post("/logout")
+def api_student_logout():
+    resp = JSONResponse({"ok": True})
+    clear_session_cookie(resp, STUDENT_COOKIE_NAME)
+    return resp
 
 
 @router.get("/session")
@@ -179,25 +287,44 @@ def api_session(request: Request, db: sqlite3.Connection = Depends(get_db)):
             },
             status_code=exc.status_code,
         )
-    if claims is None:
-        return {
-            "authenticated": False,
-            "state": "unauthenticated",
-            "exam_title": Config.EXAM_TITLE,
-        }
-    try:
-        student = resolve_student_from_claims(db, claims)
-    except AuthError as exc:
-        return JSONResponse(
-            {
-                "authenticated": False,
-                "state": "forbidden" if exc.status_code == 403 else "unauthenticated",
-                "detail": exc.detail,
-                "exam_title": Config.EXAM_TITLE,
-            },
-            status_code=exc.status_code,
-        )
-    return _build_student_session_state(db, student)
+    if claims is not None:
+        try:
+            student = resolve_student_from_claims(db, claims)
+        except AuthError as exc:
+            return JSONResponse(
+                {
+                    "authenticated": False,
+                    "state": "forbidden" if exc.status_code == 403 else "unauthenticated",
+                    "detail": exc.detail,
+                    "exam_title": Config.EXAM_TITLE,
+                },
+                status_code=exc.status_code,
+            )
+        return _build_student_session_state(db, student)
+
+    cookie_sid = get_student_cookie_id(request)
+    if cookie_sid:
+        try:
+            student = _resolve_cookie_student(db, cookie_sid)
+            return _build_student_session_state(db, student)
+        except AuthError as exc:
+            resp = JSONResponse(
+                {
+                    "authenticated": False,
+                    "state": "forbidden" if exc.status_code == 403 else "unauthenticated",
+                    "detail": exc.detail,
+                    "exam_title": Config.EXAM_TITLE,
+                },
+                status_code=exc.status_code,
+            )
+            clear_session_cookie(resp, STUDENT_COOKIE_NAME)
+            return resp
+
+    return {
+        "authenticated": False,
+        "state": "unauthenticated",
+        "exam_title": Config.EXAM_TITLE,
+    }
 
 
 @router.get("/guidelines")

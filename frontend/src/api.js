@@ -15,6 +15,7 @@ async function requestJson(url, options = {}) {
     : { "Content-Type": "application/json", ...authHeaders, ...(options.headers || {}) };
 
   const response = await fetch(url, {
+    credentials: "include",
     ...options,
     headers,
   });
@@ -41,6 +42,7 @@ export async function downloadAuthenticatedFile(url, fallbackFilename = "downloa
   const authHeaders = await getAuthHeaders();
   const response = await fetch(url, {
     method: "GET",
+    credentials: "include",
     headers: authHeaders,
   });
 
@@ -73,6 +75,12 @@ export async function downloadAuthenticatedFile(url, fallbackFilename = "downloa
 
 export const studentApi = {
   getSession: () => requestJson("/api/session", { method: "GET" }),
+  login: (studentId, password) =>
+    requestJson("/api/login", {
+      method: "POST",
+      body: JSON.stringify({ student_id: studentId, password }),
+    }),
+  logout: () => requestJson("/api/logout", { method: "POST" }),
   acceptGuidelines: (accepted) =>
     requestJson("/api/guidelines/accept", {
       method: "POST",
@@ -103,6 +111,12 @@ export const studentApi = {
 
 export const adminApi = {
   getSession: () => requestJson("/api/admin/session", { method: "GET" }),
+  login: (passcode) =>
+    requestJson("/api/admin/login", {
+      method: "POST",
+      body: JSON.stringify({ passcode }),
+    }),
+  logout: () => requestJson("/api/admin/logout", { method: "POST" }),
   getDashboard: () => requestJson("/api/admin/dashboard", { method: "GET" }),
   getAttemptDetail: (attemptId) =>
     requestJson(`/api/admin/attempts/${attemptId}`, { method: "GET" }),

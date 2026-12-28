@@ -292,6 +292,7 @@ def get_matching_question_pool(
     class_name: str,
     chapters: Optional[List[str]] = None,
     sub_topics: Optional[List[str]] = None,
+    board: Optional[str] = None,
 ) -> List[sqlite3.Row]:
     clean_class = (class_name or "").strip()
     if not clean_class:
@@ -303,6 +304,13 @@ def get_matching_question_pool(
           AND LOWER(TRIM(class_name)) = LOWER(?)
     """
     params: List[Any] = [clean_class]
+
+    if board is not None:
+        clean_board = board.strip().upper()
+        if not clean_board:
+            return []
+        sql += " AND UPPER(TRIM(board)) = ?"
+        params.append(clean_board)
 
     clean_chapters = [c.strip().lower() for c in (chapters or []) if c and c.strip()]
     if clean_chapters:
@@ -341,15 +349,19 @@ def start_exam_attempt(
     if not student_class:
         raise ValueError("Student has no class assigned.")
 
+    student_board = (student["board"] or "").strip().upper()
+    if student_board not in ("ICSE", "CBSE"):
+        raise ValueError("Student must have a valid board (ICSE or CBSE) assigned.")
+
     cfg = get_exam_config_for_class(db, student_class)
     needed = cfg["question_count"]
     pool = get_matching_question_pool(
-        db, student_class, cfg["chapters"], cfg["sub_topics"]
+        db, student_class, cfg["chapters"], cfg["sub_topics"], board=student_board
     )
 
     if len(pool) < needed:
         raise ValueError(
-            f"Not enough active questions for {student_class} matching the configured "
+            f"Not enough active {student_board} questions for {student_class} matching the configured "
             f"chapters/sub-topics (found {len(pool)}, need {needed})."
         )
 

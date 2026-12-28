@@ -2,33 +2,40 @@ import React, { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import Layout from "../components/Layout";
 import { studentApi } from "../api";
-import { useAuth } from "../context/AuthContext";
 
 export default function LoginPage({ examTitle, externalError = "", onLoginSuccess }) {
-  const { signInWithPassword, signOut, isConfigured } = useAuth();
   const location = useLocation();
-  const [email, setEmail] = useState("");
+  const [studentId, setStudentId] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   const displayedError = error || externalError || location.state?.authError || "";
 
+  function handlePasswordChange(e) {
+    const digitsOnly = e.target.value.replace(/\D/g, "").slice(0, 8);
+    setPassword(digitsOnly);
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setError("");
+
+    if (!/^\d{8}$/.test(password)) {
+      setError("Enter your 8-digit password with no spaces or special characters (like / or .).");
+      return;
+    }
+
     setSubmitting(true);
     try {
-      await signInWithPassword(email, password);
-      const nextSession = await studentApi.getSession();
+      const nextSession = await studentApi.login(studentId.trim().toUpperCase(), password);
       if (!nextSession?.authenticated) {
-        await signOut();
         setError(nextSession?.detail || "Unable to verify student session.");
         return;
       }
       onLoginSuccess(nextSession);
     } catch (err) {
-      await signOut();
       setError(err.message || "Sign in failed.");
     } finally {
       setSubmitting(false);
@@ -44,15 +51,8 @@ export default function LoginPage({ examTitle, externalError = "", onLoginSucces
       <div className="card">
         <h1>Student Login</h1>
         <p className="muted">
-          Sign in with your registered email and password to access your exam.
+          Sign in with your Student ID and Password to access your exam.
         </p>
-
-        {!isConfigured && (
-          <div className="alert alert-warning" role="status">
-            Supabase Auth is not configured yet. Copy <code>frontend/.env.example</code> to{" "}
-            <code>frontend/.env.local</code> and add your Supabase URL and publishable key.
-          </div>
-        )}
 
         {displayedError && (
           <div className="alert alert-danger" role="alert">
@@ -62,30 +62,42 @@ export default function LoginPage({ examTitle, externalError = "", onLoginSucces
 
         <form onSubmit={handleSubmit}>
           <div className="form-group">
-            <label htmlFor="student_email">Email</label>
+            <label htmlFor="student_id">Student ID</label>
             <input
-              type="email"
-              id="student_email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="student@example.com"
+              type="text"
+              id="student_id"
+              value={studentId}
+              onChange={(e) => setStudentId(e.target.value.toUpperCase())}
+              placeholder="e.g., 1050123456"
               required
-              autoComplete="email"
+              autoComplete="username"
               autoFocus
             />
           </div>
 
           <div className="form-group">
             <label htmlFor="student_password">Password</label>
-            <input
-              type="password"
-              id="student_password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter your password"
-              required
-              autoComplete="current-password"
-            />
+            <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+              <input
+                type={showPassword ? "text" : "password"}
+                id="student_password"
+                inputMode="numeric"
+                maxLength={8}
+                value={password}
+                onChange={handlePasswordChange}
+                placeholder="Enter your password"
+                required
+                autoComplete="current-password"
+              />
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+              >
+                {showPassword ? "Hide" : "Show"}
+              </button>
+            </div>
           </div>
 
           <button
