@@ -877,6 +877,22 @@ def api_admin_bulk_toggle_exams(
     return {"ok": True, "updated": cur.rowcount, "exam_enabled": payload.exam_enabled}
 
 
+def _attach_pool_counts(db: sqlite3.Connection, cls: str, cfg: dict) -> dict:
+    icse_cnt = len(
+        get_matching_question_pool(
+            db, cls, cfg["chapters"], cfg["sub_topics"], board="ICSE"
+        )
+    )
+    cbse_cnt = len(
+        get_matching_question_pool(
+            db, cls, cfg["chapters"], cfg["sub_topics"], board="CBSE"
+        )
+    )
+    cfg["matching_pool_count"] = icse_cnt + cbse_cnt
+    cfg["matching_pool_by_board"] = {"ICSE": icse_cnt, "CBSE": cbse_cnt}
+    return cfg
+
+
 @router.get("/exam-config")
 def api_admin_get_exam_configs(request: Request, db: sqlite3.Connection = Depends(get_db)):
     auth_err = check_admin_access(request)
@@ -940,10 +956,7 @@ def api_admin_get_exam_configs(request: Request, db: sqlite3.Connection = Depend
                 "total_active": 0,
             }
         cfg = get_exam_config_for_class(db, cls)
-        cfg["matching_pool_count"] = len(
-            get_matching_question_pool(db, cls, cfg["chapters"], cfg["sub_topics"])
-        )
-        configs_by_class[cls] = cfg
+        configs_by_class[cls] = _attach_pool_counts(db, cls, cfg)
 
     return {
         "duration_minutes": Config.EXAM_DURATION_SECONDS // 60,
@@ -975,11 +988,7 @@ def api_admin_save_exam_config(
     except ValueError as exc:
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
-    cfg["matching_pool_count"] = len(
-        get_matching_question_pool(
-            db, cfg["class_name"], cfg["chapters"], cfg["sub_topics"]
-        )
-    )
+    _attach_pool_counts(db, cfg["class_name"], cfg)
     return {"ok": True, "config": cfg}
 
 

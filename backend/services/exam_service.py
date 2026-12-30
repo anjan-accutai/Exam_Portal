@@ -670,6 +670,8 @@ def _build_summary_from_answers(
         "total_questions": total_q,
         "percentage": percentage,
         "percentage_display": percentage_str,
+        "start_time": attempt["start_time"],
+        "end_time": attempt["end_time"],
         "start_time_display": format_local_dt(attempt["start_time"]),
         "end_time_display": format_local_dt(attempt["end_time"]),
         "time_taken_seconds": time_taken_sec,
@@ -689,7 +691,8 @@ def backfill_submitted_results_json(db: Any) -> int:
     rows = db.execute(
         """
         SELECT * FROM exam_attempts
-        WHERE status = 'submitted' AND (result_json IS NULL OR result_json = '')
+        WHERE status = 'submitted'
+          AND (result_json IS NULL OR NULLIF(CAST(result_json AS TEXT), '') IS NULL)
         """
     ).fetchall()
     updated = 0
@@ -721,6 +724,22 @@ def _build_summary_from_rows(
         stored["phone"] = student["phone"]
         stored["class_name"] = student["class_name"]
         stored["board"] = student["board"]
+        start_iso = stored.get("start_time") or attempt["start_time"]
+        end_iso = stored.get("end_time") or attempt["end_time"]
+        stored.setdefault("start_time", start_iso)
+        stored.setdefault("end_time", end_iso)
+        stored.setdefault(
+            "start_time_display", format_local_dt(start_iso) if start_iso else "-"
+        )
+        stored.setdefault(
+            "end_time_display", format_local_dt(end_iso) if end_iso else "-"
+        )
+        if "time_taken_display" not in stored:
+            sec = stored.get("time_taken_seconds")
+            if sec is None and start_iso and end_iso:
+                sec = max(0, int((parse_iso(end_iso) - parse_iso(start_iso)).total_seconds()))
+                stored["time_taken_seconds"] = sec
+            stored["time_taken_display"] = format_duration(int(sec or 0))
         if not include_paper:
             stored["questions"] = [
                 {

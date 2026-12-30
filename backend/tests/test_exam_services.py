@@ -527,6 +527,19 @@ def test_admin_auth_csv_students_and_excel_upload(db_conn):
     assert paper_pdf_resp.media_type == "application/pdf"
     assert paper_pdf_resp.body.startswith(b"%PDF-")
 
+    # Cross-compatibility: if result_json was stored by Supabase RPC without *_display keys, PDF & summary still work
+    parsed_res.pop("start_time_display", None)
+    parsed_res.pop("end_time_display", None)
+    parsed_res.pop("time_taken_display", None)
+    db_conn.execute(
+        "UPDATE exam_attempts SET result_json = ? WHERE id = ?",
+        (json.dumps(parsed_res), attempt_row["id"]),
+    )
+    db_conn.commit()
+    pdf_from_rpc_json = api_admin_download_student_pdf("STU599", admin_req, db_conn)
+    assert pdf_from_rpc_json.media_type == "application/pdf"
+    assert pdf_from_rpc_json.body.startswith(b"%PDF-")
+
     valid_claims = verify_supabase_jwt(_make_jwt(sub="u1", role="admin"), admin_req)
     assert get_app_role(valid_claims) == "admin"
     with pytest.raises(AuthError):

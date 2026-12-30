@@ -5,7 +5,7 @@ import { adminApi } from "../api";
 import { extractSortedClasses } from "../utils/classSort";
 import { matchesNameOrId } from "../utils/studentSearch";
 
-function StudentExamTable({ students, busyId, emptyMessage, onToggle }) {
+function StudentExamTable({ students, busyId, emptyMessage, onToggle, onSelectStudent }) {
   return (
     <div className="table-wrap">
       <table>
@@ -47,7 +47,28 @@ function StudentExamTable({ students, busyId, emptyMessage, onToggle }) {
                   <code>{s.student_id}</code>
                 </td>
                 <td>
-                  <strong>{s.name}</strong>
+                  {onSelectStudent ? (
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => onSelectStudent(s)}
+                      title={`Switch class config to ${s.class_name || "student's class"}`}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        padding: 0,
+                        color: "var(--primary)",
+                        fontWeight: 700,
+                        cursor: "pointer",
+                        textAlign: "left",
+                        font: "inherit",
+                      }}
+                    >
+                      {s.name}
+                    </button>
+                  ) : (
+                    <strong>{s.name}</strong>
+                  )}
                 </td>
                 <td>{s.class_name || "-"}</td>
                 <td>{s.board || "-"}</td>
@@ -338,6 +359,26 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
 
   const hasSearch = Boolean(search.trim());
 
+  const focusClassForStudent = useCallback(
+    (student) => {
+      const stuCls = (student?.class_name || "").trim();
+      if (stuCls && configData && stuCls !== selectedConfigClass) {
+        applyConfigSelection(configData, stuCls);
+      }
+    },
+    [applyConfigSelection, configData, selectedConfigClass]
+  );
+
+  useEffect(() => {
+    if (!hasSearch || !configData || searchResults.length === 0) return;
+    const distinctClasses = Array.from(
+      new Set(searchResults.map((s) => (s.class_name || "").trim()).filter(Boolean))
+    );
+    if (distinctClasses.length === 1 && distinctClasses[0] !== selectedConfigClass) {
+      applyConfigSelection(configData, distinctClasses[0]);
+    }
+  }, [hasSearch, searchResults, configData, selectedConfigClass, applyConfigSelection]);
+
   const stats = useMemo(() => {
     let hasExam = 0;
     let noExam = 0;
@@ -356,6 +397,7 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
   }, [classStudents]);
 
   async function handleToggle(student) {
+    focusClassForStudent(student);
     const nextValue = !student.exam_enabled;
     setBusyId(student.student_id);
     setError("");
@@ -501,6 +543,7 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
                 busyId={busyId}
                 emptyMessage={`No students found matching "${search.trim()}".`}
                 onToggle={handleToggle}
+                onSelectStudent={focusClassForStudent}
               />
             </div>
           )}
@@ -670,9 +713,27 @@ export default function AdminExamsPage({ examTitle, onLogout, onUnauthorized }) 
                 {" "}
                 · Matching questions in pool:{" "}
                 <strong>{savedConfig.matching_pool_count}</strong>
+                {savedConfig.matching_pool_by_board && (
+                  <>
+                    {" "}
+                    (ICSE: <strong>{savedConfig.matching_pool_by_board.ICSE ?? 0}</strong> ·
+                    CBSE: <strong>{savedConfig.matching_pool_by_board.CBSE ?? 0}</strong>)
+                  </>
+                )}
               </>
             )}
           </div>
+          {savedConfig?.matching_pool_by_board &&
+            ((savedConfig.matching_pool_by_board.ICSE ?? 0) < questionCount ||
+              (savedConfig.matching_pool_by_board.CBSE ?? 0) < questionCount) && (
+              <div className="alert alert-warning" style={{ marginTop: "0.65rem", marginBottom: 0 }}>
+                Each student receives questions only from their own board. Ensure both ICSE (
+                {savedConfig.matching_pool_by_board.ICSE ?? 0}) and CBSE (
+                {savedConfig.matching_pool_by_board.CBSE ?? 0}) pools have at least {questionCount}{" "}
+                matching question(s), or reduce Number of Questions per Student / broaden Chapters &amp;
+                Sub Topics.
+              </div>
+            )}
         </div>
       </div>
 
