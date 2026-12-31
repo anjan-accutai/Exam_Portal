@@ -841,6 +841,22 @@ def test_create_student_required_fields_and_auto_id(db_conn):
     )
     assert bad_email_resp.status_code == 400
 
+    # Non-numeric or != 10-digit phone rejected with 400
+    for bad_phone in ("98765abcde", "12345678901", "12345"):
+        bad_phone_resp = api_admin_add_student(
+            StudentCreatePayload(
+                name="Riya",
+                email="riya@example.com",
+                phone=bad_phone,
+                dob="2015-04-01",
+                class_name="Class 5",
+                board="ICSE",
+            ),
+            admin_req,
+            db_conn,
+        )
+        assert bad_phone_resp.status_code == 400
+
     # Auto-generated ID starts with 1050 followed by 6 random digits, and all fields persist
     created_ids = set()
     for i in range(3):

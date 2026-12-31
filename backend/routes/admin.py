@@ -711,10 +711,9 @@ def api_admin_add_student(
             {"detail": "Please enter a valid email address."}, status_code=400
         )
 
-    phone_digits = re.sub(r"\D", "", clean_phone)
-    if not (7 <= len(phone_digits) <= 15):
+    if not re.fullmatch(r"\d{10}", clean_phone):
         return JSONResponse(
-            {"detail": "Please enter a valid phone number (7 to 15 digits)."},
+            {"detail": "Please enter a valid 10-digit numeric phone number."},
             status_code=400,
         )
 

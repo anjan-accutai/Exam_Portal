@@ -157,8 +157,12 @@ export default function AdminStudentsPage({ examTitle, onLogout, onUnauthorized 
               <input
                 type="tel"
                 id="s_phone"
+                inputMode="numeric"
+                maxLength={10}
+                pattern="\d{10}"
+                title="Enter a 10-digit phone number"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
                 placeholder="e.g., 9876543210"
                 required
               />
